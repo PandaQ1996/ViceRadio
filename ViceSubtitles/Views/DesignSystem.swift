@@ -100,6 +100,37 @@ struct StationTheme {
         ("worldwide", "worldwide-fm"),
     ]
 
+
+    /// 每电台专属主题色（V4）：取 logo 主色做深色渐变，
+    /// 参考 ViceFrequency（Vice City FM 深蓝、La Ola 酒红、
+    /// On-U 红黄绿、Back Country 深紫、Stockyard 深青、LJR 金棕）。
+    private static let stationPalettes: [String: (Color, Color)] = [
+        "afrobank-fm": (Color(red: 0.20, green: 0.10, blue: 0.04), Color(red: 0.36, green: 0.22, blue: 0.05)),
+        "back-country-radio": (Color(red: 0.10, green: 0.07, blue: 0.24), Color(red: 0.20, green: 0.12, blue: 0.36)),
+        "circoloco-records-radio": (Color(red: 0.28, green: 0.03, blue: 0.05), Color(red: 0.45, green: 0.06, blue: 0.08)),
+        "cocoteo-fm": (Color(red: 0.24, green: 0.10, blue: 0.03), Color(red: 0.40, green: 0.18, blue: 0.06)),
+        "dirty-south-classics": (Color(red: 0.16, green: 0.14, blue: 0.08), Color(red: 0.30, green: 0.24, blue: 0.12)),
+        "emotion-98-3": (Color(red: 0.30, green: 0.04, blue: 0.12), Color(red: 0.48, green: 0.08, blue: 0.20)),
+        "flash-fm": (Color(red: 0.34, green: 0.08, blue: 0.24), Color(red: 0.52, green: 0.14, blue: 0.36)),
+        "gloriana-blues-radio": (Color(red: 0.04, green: 0.16, blue: 0.28), Color(red: 0.08, green: 0.28, blue: 0.42)),
+        "honey-fm": (Color(red: 0.30, green: 0.16, blue: 0.03), Color(red: 0.48, green: 0.28, blue: 0.06)),
+        "kaleidoscope-fm": (Color(red: 0.18, green: 0.14, blue: 0.04), Color(red: 0.34, green: 0.26, blue: 0.08)),
+        "leonida-jazz-radio": (Color(red: 0.16, green: 0.10, blue: 0.04), Color(red: 0.34, green: 0.22, blue: 0.07)),
+        "liquid-city": (Color(red: 0.30, green: 0.16, blue: 0.03), Color(red: 0.48, green: 0.28, blue: 0.06)),
+        "radio-la-ola": (Color(red: 0.32, green: 0.05, blue: 0.16), Color(red: 0.50, green: 0.10, blue: 0.26)),
+        "radio-on-u": (Color(red: 0.30, green: 0.12, blue: 0.03), Color(red: 0.10, green: 0.30, blue: 0.14)),
+        "stockyard-fm": (Color(red: 0.04, green: 0.18, blue: 0.24), Color(red: 0.07, green: 0.30, blue: 0.38)),
+        "symphony-fm": (Color(red: 0.24, green: 0.04, blue: 0.10), Color(red: 0.40, green: 0.08, blue: 0.16)),
+        "the-chamber-106-6": (Color(red: 0.26, green: 0.03, blue: 0.06), Color(red: 0.44, green: 0.06, blue: 0.10)),
+        "the-vault-radio": (Color(red: 0.30, green: 0.04, blue: 0.26), Color(red: 0.48, green: 0.08, blue: 0.42)),
+        "the-wipe": (Color(red: 0.03, green: 0.18, blue: 0.26), Color(red: 0.06, green: 0.30, blue: 0.40)),
+        "v-rock": (Color(red: 0.28, green: 0.06, blue: 0.05), Color(red: 0.46, green: 0.12, blue: 0.08)),
+        "vcrr": (Color(red: 0.28, green: 0.20, blue: 0.03), Color(red: 0.46, green: 0.34, blue: 0.06)),
+        "vice-city-fm": (Color(red: 0.06, green: 0.10, blue: 0.34), Color(red: 0.30, green: 0.08, blue: 0.36)),
+        "wktt": (Color(red: 0.32, green: 0.10, blue: 0.03), Color(red: 0.50, green: 0.18, blue: 0.06)),
+        "worldwide-fm": (Color(red: 0.16, green: 0.05, blue: 0.30), Color(red: 0.28, green: 0.10, blue: 0.46)),
+    ]
+
     private static let palettes: [(Color, Color)] = [
         (VicePalette.neonPink, VicePalette.sunsetOrange),
         (VicePalette.bayCyan, VicePalette.nightPurple),
@@ -117,15 +148,18 @@ struct StationTheme {
             hash ^= UInt64(byte)
             hash = hash &* 0x100000001b3
         }
-        let palette = name.isEmpty
-            ? (VicePalette.libraryColor(library), VicePalette.bayCyan)
-            : palettes[Int(hash % UInt64(palettes.count))]
         let lower = name.lowercased()
+        let logoAsset = logoKeywords.first { lower.contains($0.0) }?.1
+        // 专属主题色优先（logo 主色深色渐变），无匹配走哈希色板。
+        let palette = logoAsset.flatMap { stationPalettes[$0] }
+            ?? (name.isEmpty
+                ? (VicePalette.nightPurple, VicePalette.neonPink)
+                : palettes[Int(hash % UInt64(palettes.count))])
         return StationTheme(
             primary: palette.0,
             secondary: palette.1,
             monogram: monogram(for: name, library: library),
-            logoAsset: logoKeywords.first { lower.contains($0.0) }?.1
+            logoAsset: logoAsset
         )
     }
 
@@ -235,17 +269,21 @@ struct StationBadge: View {
                 ? 0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 2.2)
                 : 0.0
             ZStack {
-                if let logo = theme.logoAsset {
-                    // 真实台标：浅色底保证深色 logo 在深色界面可读。
-                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                        .fill(Color.white.opacity(0.92))
-                    if let path = Bundle.main.path(forResource: logo, ofType: "png"),
-                       let uiImage = UIImage(contentsOfFile: path) {
-                        Image(uiImage: uiImage)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(size * 0.08)
-                    }
+                if let logo = theme.logoAsset,
+                   let path = Bundle.main.path(forResource: logo, ofType: "png"),
+                   let uiImage = UIImage(contentsOfFile: path) {
+                    // 真实台标透明底直接贴背景（V4 去白框，照 ViceFrequency）；
+                    // 背后一团主题色辉光衬托深色 logo。
+                    Circle()
+                        .fill(RadialGradient(
+                            colors: [theme.secondary.opacity(0.55), .clear],
+                            center: .center, startRadius: 0,
+                            endRadius: size * 0.55))
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(size * 0.04)
+                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                 } else {
                 RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                     .fill(theme.gradient)

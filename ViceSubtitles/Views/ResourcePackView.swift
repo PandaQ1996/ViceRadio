@@ -100,11 +100,29 @@ struct ResourcePackView: View {
             }
 
             switch state {
-            case .downloading(let progress), .extracting(let progress):
+            case .downloading(let progress), .extracting(let progress),
+                 .paused(let progress):
                 ProgressView(value: progress, total: 1.0)
                     .tint(VicePalette.neonPink)
             default:
                 EmptyView()
+            }
+
+            // 下载速度 + 剩余时间（V4）。
+            if case .downloading = state,
+               let info = resourcePackManager.downloadInfo[kind],
+               info.totalBytes > 0 {
+                HStack(spacing: 12) {
+                    Label(Self.formatSpeed(info.bytesPerSecond),
+                          systemImage: "arrow.down.circle")
+                    if let eta = info.etaSeconds {
+                        Label("剩余约 \(Self.formatETA(eta))",
+                              systemImage: "timer")
+                    }
+                    Text("\(Self.formatBytes(info.bytesWritten)) / \(Self.formatBytes(info.totalBytes))")
+                }
+                .font(.footnote.monospacedDigit())
+                .foregroundColor(.secondary)
             }
         }
         .padding(.vertical, 4)
@@ -118,7 +136,29 @@ struct ResourcePackView: View {
                 resourcePackManager.download(kind)
             }
             .buttonStyle(.borderedProminent)
-        case .downloading, .extracting:
+        case .downloading:
+            HStack(spacing: 8) {
+                Button("暂停") {
+                    resourcePackManager.pauseDownload(kind)
+                }
+                .buttonStyle(.bordered)
+                Button("取消", role: .destructive) {
+                    resourcePackManager.cancelDownload(kind)
+                }
+                .buttonStyle(.bordered)
+            }
+        case .paused:
+            HStack(spacing: 8) {
+                Button("继续下载") {
+                    resourcePackManager.download(kind)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("取消", role: .destructive) {
+                    resourcePackManager.cancelDownload(kind)
+                }
+                .buttonStyle(.bordered)
+            }
+        case .extracting:
             Button("取消", role: .destructive) {
                 resourcePackManager.cancelDownload(kind)
             }
@@ -148,12 +188,26 @@ struct ResourcePackView: View {
         case .ready: return .green
         case .failed: return .red
         case .downloading, .extracting: return .accentColor
+        case .paused: return .orange
         case .notDownloaded: return .secondary
         }
     }
 
     private static func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private static func formatSpeed(_ bytesPerSecond: Double) -> String {
+        guard bytesPerSecond > 0 else { return "测速中…" }
+        return ByteCountFormatter.string(
+            fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s"
+    }
+
+    private static func formatETA(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        if total < 60 { return "\(total) 秒" }
+        if total < 3600 { return "\(total / 60) 分 \(total % 60) 秒" }
+        return "\(total / 3600) 小时 \(total % 3600 / 60) 分"
     }
 }
 

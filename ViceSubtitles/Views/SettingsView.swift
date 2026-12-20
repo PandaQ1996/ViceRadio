@@ -64,6 +64,37 @@ struct SettingsView: View {
                 }
             }
 
+            Section("背景") {
+                Picker("背景模式", selection: $settings.backgroundMode) {
+                    ForEach(BackgroundMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                if settings.backgroundMode == .preset {
+                    Picker("预设主题", selection: $settings.backgroundPreset) {
+                        ForEach(BackgroundPreset.allCases) { preset in
+                            HStack {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(LinearGradient(
+                                        colors: preset.gradientColors,
+                                        startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: 28, height: 16)
+                                Text(preset.displayName)
+                            }
+                            .tag(preset)
+                        }
+                    }
+                }
+                if settings.backgroundMode == .custom {
+                    ColorPicker("自定义背景色",
+                                selection: $settings.customBackgroundColor,
+                                supportsOpacity: false)
+                }
+                Text("电台主题色按当前电台 logo 主色自动渐变；专注模式始终纯黑。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("识别引擎") {
                 Picker("引擎", selection: $viewModel.engineKind) {
                     ForEach(EngineKind.allCases) { kind in
@@ -104,7 +135,7 @@ struct SettingsView: View {
             }
 
             Section("关于") {
-                LabeledContent("版本", value: "0.1.0（骨架）")
+                LabeledContent("版本", value: "0.4.0")
                 LabeledContent("系统要求", value: "iPadOS 16.0+")
                 LabeledContent("安装方式", value: "未签名 IPA + TrollStore")
                 Text("麦克风音频仅在本机用于识别，不上传。识别核心将移植开源项目 cuicui-V5/gtavi-radio-zh-android 的 C++ 指纹引擎。")

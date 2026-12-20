@@ -13,7 +13,10 @@ struct ContentView: View {
     @State private var focusMode = false
 
     private var stationTheme: StationTheme {
-        StationTheme.make(stationName: viewModel.stationName, library: viewModel.libraryKind)
+        // 主题色/logo 按英文原名匹配（中文译名匹配不到 logo 关键词）。
+        StationTheme.make(
+            stationName: viewModel.stationNameEN ?? viewModel.stationName,
+            library: viewModel.libraryKind)
     }
 
     private var isLocked: Bool {
@@ -22,7 +25,7 @@ struct ContentView: View {
 
     /// 未识别时菜单常显；识别中由点按切换。
     private var menuVisible: Bool {
-        !viewModel.isRecognizing || menuToggled
+        !focusMode && (!viewModel.isRecognizing || menuToggled)
     }
 
     var body: some View {
@@ -43,7 +46,12 @@ struct ContentView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.25)) {
-                            menuToggled.toggle()
+                            // 专注模式点按任意处退出复原（V4 修退不出）。
+                            if focusMode {
+                                focusMode = false
+                            } else {
+                                menuToggled.toggle()
+                            }
                         }
                     }
 
@@ -77,22 +85,41 @@ struct ContentView: View {
 
     // MARK: - 背景
 
+    private var backgroundColors: [Color] {
+        if focusMode {
+            return [.black, .black]
+        }
+        switch settings.backgroundMode {
+        case .station:
+            return [stationTheme.primary, stationTheme.secondary]
+        case .preset:
+            return settings.backgroundPreset.gradientColors
+        case .custom:
+            return [settings.customBackgroundColor,
+                    settings.customBackgroundColor.opacity(0.55)]
+        }
+    }
+
     private var immersiveBackground: some View {
         ZStack {
             LinearGradient(
-                colors: [stationTheme.primary, stationTheme.secondary],
+                colors: backgroundColors,
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            // 压暗保证白字可读，保留主题色氛围。
-            Color.black.opacity(0.28)
-            RadialGradient(
-                colors: [Color.white.opacity(0.16), .clear],
-                center: .topLeading, startRadius: 0, endRadius: 640
-            )
+            if !focusMode {
+                // 压暗保证白字可读，保留主题色氛围。
+                Color.black.opacity(0.28)
+                RadialGradient(
+                    colors: [Color.white.opacity(0.16), .clear],
+                    center: .topLeading, startRadius: 0, endRadius: 640
+                )
+            }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: viewModel.stationName)
+        .animation(.easeInOut(duration: 0.6), value: viewModel.stationNameEN)
+        .animation(.easeInOut(duration: 0.4), value: focusMode)
+        .animation(.easeInOut(duration: 0.4), value: settings.backgroundMode)
     }
 
     // MARK: - 布局
@@ -105,11 +132,14 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 HStack(alignment: .center, spacing: 48) {
-                    stationPanel(logoSize: 230)
-                        .frame(width: 320)
-                        .opacity(focusMode ? 0.25 : 1)
-                    subtitlePanel(alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !focusMode {
+                        stationPanel(logoSize: 230)
+                            .frame(width: 320)
+                            .transition(.opacity)
+                    }
+                    subtitlePanel(alignment: focusMode ? .center : .leading)
+                        .frame(maxWidth: .infinity,
+                               alignment: focusMode ? .center : .leading)
                 }
             }
         }
@@ -124,26 +154,27 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform")
                         .font(.subheadline.weight(.bold))
-                    Text("ViceSubtitles")
+                    Text("Vice Radio")
                         .font(.subheadline.weight(.bold))
                     if centeredLayout {
                         StationBadge(theme: stationTheme,
                                      isActive: viewModel.isRecognizing, size: 34)
-                        Text(viewModel.stationName ?? "")
+                        Text(viewModel.stationNameZH ?? viewModel.stationNameEN ?? "")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
                     }
                 }
                 .foregroundColor(.white)
-                .opacity(focusMode ? 0.25 : 0.9)
+                .opacity(focusMode ? 0 : 0.9)
                 Spacer()
                 HStack(spacing: 4) {
                     chromeButton(icon: centeredLayout ? "rectangle.split.2x1" : "text.aligncenter",
                                  active: centeredLayout, label: "布局切换") {
                         withAnimation(.easeInOut(duration: 0.3)) { centeredLayout.toggle() }
                     }
-                    chromeButton(icon: focusMode ? "eye.fill" : "eye",
-                                 active: focusMode, label: "专注模式") {
+                    chromeButton(icon: focusMode ? "eye.slash.fill" : "eye",
+                                 active: focusMode,
+                                 label: focusMode ? "退出专注模式" : "专注模式") {
                         withAnimation(.easeInOut(duration: 0.3)) { focusMode.toggle() }
                     }
                     chromeButton(icon: "globe", active: false,
@@ -166,7 +197,8 @@ struct ContentView: View {
                 .padding(.vertical, 4)
                 .background(Capsule().fill(.ultraThinMaterial)
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)))
-                .opacity(focusMode ? 0.3 : 1)
+                // 专注模式顶栏保持可点（退出入口），不淡出。
+                .opacity(1)
             }
             Spacer()
         }
@@ -207,7 +239,8 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(viewModel.isRecognizing ? "停止识别" : "开始识别")
-                .opacity(focusMode ? 0.3 : 1)
+                .opacity(focusMode ? 0 : 1)
+                .allowsHitTesting(!focusMode)
             }
         }
         .padding(.horizontal, 28)
@@ -217,7 +250,9 @@ struct ContentView: View {
 
     private var portraitLayout: some View {
         VStack(spacing: 36) {
-            stationPanel(logoSize: 180)
+            if !focusMode {
+                stationPanel(logoSize: 180)
+            }
             subtitlePanel(alignment: .center)
             Spacer(minLength: 0)
         }
@@ -233,13 +268,27 @@ struct ContentView: View {
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(viewModel.stationName ?? "尚未识别到电台")
-                    .font(.title2.bold())
-                    .foregroundColor(.white)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .id(viewModel.stationName ?? "none")
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                // 电台名两行居中：中文一行、英文下一行（V4）。
+                VStack(spacing: 2) {
+                    Text(viewModel.stationNameZH
+                         ?? viewModel.stationNameEN ?? "尚未识别到电台")
+                        .font(.title2.bold())
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    if let en = viewModel.stationNameEN,
+                       viewModel.stationNameZH != nil {
+                        Text(en)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .multilineTextAlignment(.center)
+                .id(viewModel.stationNameEN ?? viewModel.stationName ?? "none")
+                .transition(.move(edge: .bottom).combined(with: .opacity))
 
                 HStack(spacing: 8) {
                     if let libraryKind = viewModel.libraryKind {
