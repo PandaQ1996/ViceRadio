@@ -582,7 +582,7 @@ struct ContentView: View {
                 Label("暂无匹配", systemImage: "waveform.slash")
             }
             Label(
-                viewModel.subtitleDatabaseReady ? "字幕库已加载" : "演示字幕（资源包未导入）",
+                viewModel.subtitleDatabaseReady ? "字幕库已加载" : "演示字幕（资源包未下载）",
                 systemImage: viewModel.subtitleDatabaseReady ? "books.vertical.fill" : "book"
             )
             .foregroundColor(viewModel.subtitleDatabaseReady ? VicePalette.palmGreen : .white.opacity(0.7))

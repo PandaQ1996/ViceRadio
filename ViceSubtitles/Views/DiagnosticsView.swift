@@ -248,7 +248,7 @@ struct DiagnosticsView: View {
             .buttonStyle(.bordered)
             .tint(VicePalette.bayCyan)
 
-            Text("日志记录电平、分数、认出电台、资源包下载/导入事件与时间点，不含音频；发送由你手动确认。")
+            Text("日志记录电平、分数、认出电台、资源包下载事件与时间点，不含音频；发送由你手动确认。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }

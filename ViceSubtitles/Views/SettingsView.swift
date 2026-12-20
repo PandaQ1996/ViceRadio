@@ -140,7 +140,7 @@ struct SettingsView: View {
                 } label: {
                     Label("操作指引", systemImage: "questionmark.circle")
                 }
-                Text("隐藏功能栏、专注模式、资源包外部导入等操作说明。")
+                Text("隐藏功能栏、专注模式、资源包下载等操作说明。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -162,7 +162,7 @@ struct SettingsView: View {
     }
 }
 
-/// 操作指引页：主界面手势、功能栏、资源包导入步骤。
+/// 操作指引页：主界面手势、功能栏、资源包下载步骤。
 struct GuideView: View {
     var body: some View {
         Form {
@@ -178,17 +178,14 @@ struct GuideView: View {
                 guideRow("rectangle.split.2x1", "布局切换：右上角第一个图标在左右分栏与居中布局间切换；地球图标切换字幕语言（双语/仅中文/仅英文）。")
             }
 
-            Section("资源包下载与外部导入") {
-                guideRow("arrow.down.circle", "方式一（App 内下载）：资源包页点「下载」，可暂停/继续；大包下载时请保持 App 在前台并用 Wi-Fi。")
-                guideRow("doc.on.doc", "方式二（外部导入，更稳）：资源包页「下载直链」区点「复制直链」，用 Safari 或电脑打开直链下载 zip。")
-                guideRow("folder", "把下载好的 zip 存入 iPad「文件」App（Safari 下载默认在「文件」的下载文件夹；电脑下载的可经隔空投送/数据线传入）。")
-                guideRow("square.and.arrow.down", "回到 Vice Radio 资源包页，点对应资源包的「导入」，在文件选择器里选中该 zip，等待校验解压完成显示「已导入」。")
-                guideRow("shield.lefthalf.filled", "警用对讲库默认关闭：先打开「启用警用对讲库」开关，再下载或导入 police_pack.zip（约 1.87 GiB，预留约 4.5 GB 空间）。")
+            Section("资源包下载") {
+                guideRow("arrow.down.circle", "资源包页点「下载」即可，下载中可暂停/继续，支持断点续传；锁屏或切后台也会继续下载，建议用 Wi-Fi。")
+                guideRow("shield.lefthalf.filled", "警用对讲库默认关闭：先打开「启用警用对讲库」开关，再下载警用对讲库（约 1.87 GiB，预留约 4.5 GB 空间）。")
             }
 
             Section("出问题时") {
                 guideRow("waveform.path.ecg", "识别不准/下载失败：进「诊断」页看电平与匹配分数，点「发送给 Rio」填症状并附日志反馈。")
-                guideRow("arrow.counterclockwise", "资源包损坏：在资源包页删除后重新下载，或用外部导入替换。")
+                guideRow("arrow.counterclockwise", "资源包损坏：在资源包页删除后重新下载。")
             }
         }
         .scrollContentBackground(.hidden)
