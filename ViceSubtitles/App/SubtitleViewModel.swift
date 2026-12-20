@@ -33,6 +33,8 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var stationNameEN: String?
     @Published private(set) var contentTitle: String?
     @Published private(set) var libraryKind: LibraryKind?
+    /// 警察对讲当前机构（地点关键词命中切换，未命中粘性保留，默认 VCPD）。
+    @Published private(set) var policeAgency: PoliceAgency = .viceCity
     @Published private(set) var inputLevel: Float = 0
     @Published private(set) var subtitleDatabaseReady = false
     /// 最近一次引擎诊断快照（诊断页实时分数/状态）。
@@ -308,6 +310,25 @@ final class SubtitleViewModel: ObservableObject {
             ?? SampleSubtitles.line(contentID: match.contentID, at: match.offsetSeconds)
 
         currentLine = current
+
+        // 警察对讲：当前行地点关键词 → 切换警徽机构；
+        // 当前行未命中时看前后行（调度常先报地点再报案情），
+        // 都未命中保留上一个机构，不闪回默认。
+        if match.library == .police {
+            let candidates = [current] + lines
+            for line in candidates.compactMap({ $0 }) {
+                if let agency = PoliceAgency.match(
+                    textEN: line.textEN, textZH: line.textZH) {
+                    if agency != policeAgency {
+                        policeAgency = agency
+                        diagnosticLog.log(
+                            "POLICE", "机构切换 \(agency.nameZH)（\(agency.nameEN)）")
+                    }
+                    break
+                }
+            }
+        }
+
         if let current, let index = lines.firstIndex(of: current) {
             previousLine = index > 0 ? lines[index - 1] : nil
             nextLine = index + 1 < lines.count ? lines[index + 1] : nil
