@@ -491,8 +491,23 @@ final class ResourcePackManager: NSObject, ObservableObject {
     /// 复制到暂存位置后走与下载相同的校验+解压流程。
     /// 适合大包用电脑/浏览器/代理工具先下好再导入，避免 App 内下载中断。
     func importPack(_ kind: ResourcePackKind, from sourceURL: URL) {
-        guard !state(for: kind).isBusy else { return }
+        // 入口先记日志：任何 guard 拦截都不能静默（选文件无反应排查靠它）。
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 导入入口 文件=\(sourceURL.lastPathComponent) 当前状态=\(state(for: kind).statusText)")
+        switch state(for: kind) {
+        case .importing, .extracting:
+            DiagnosticLog.shared.logPack("\(kind.displayName) 已在导入/解压，忽略本次选择")
+            return
+        case .downloading, .paused:
+            // 后台下载重连可能在选文件期间把状态改成下载中：
+            // 导入优先，取消下载再导入，不能静默吞掉用户选择。
+            DiagnosticLog.shared.logPack("\(kind.displayName) 导入优先，取消进行中的下载")
+            cancelDownload(kind)
+        default:
+            break
+        }
         if kind == .police, !policePackEnabled {
+            DiagnosticLog.shared.logPack("\(kind.displayName) 导入被拦截：警用库开关未开")
             setState(.failed(message: "请先开启警用库开关。"), for: kind)
             return
         }
