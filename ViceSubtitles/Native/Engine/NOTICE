@@ -1,0 +1,35 @@
+ViceSubtitles Native Engine — provenance notice
+================================================
+
+The C++ sources in this directory (audfprint_extractor, fp_index,
+mic_array_dsp, spectral_denoiser, conversation_engine, police_matcher,
+tracker, recognition_session, plus header-only ring_buffer.hpp and
+resampler.hpp) are copied verbatim, unmodified, from the open-source
+Android project:
+
+    cuicui-V5/gtavi-radio-zh-android
+    https://github.com/cuicui-V5/gtavi-radio-zh-android
+    path: app/src/main/cpp/
+    cloned at commit 8967ba0ae4cf5f56d8aae7e6d859a951a9d55332
+    (2026-12-18, post-v1.3.0 docs commit)
+
+Not copied: engine_jni.cpp (Android JNI bridge; replaced here by
+../VSEngineBridge.h/.mm, an Objective-C++ bridge written for this app),
+chiaki_bridge.cpp/.h (PS5 streaming, not used), host_test.cpp.
+
+Licensing status (as researched 2026-12-20):
+- The upstream repository contains NO LICENSE file; its README states
+  only that the fingerprint/subtitle resource formats follow the
+  upstream Veyra-LocalizationPlus (liusihang/Veyra-LocalizationPlus)
+  open-source license and attribution requirements, and that chiaki-ng
+  is AGPL-3.0 (chiaki is not included here).
+- Veyra-LocalizationPlus itself is GPL-3.0.
+- Therefore the licensing of this engine code is not clearly granted
+  for redistribution. This copy is for PandaQ's personal, private use
+  only (sideloaded via TrollStore on his own iPad), is not published,
+  and must not be redistributed (including as a public IPA or source
+  release) without first resolving the license question — most likely
+  by treating the whole app as GPL-3.0 and publishing corresponding
+  source with attribution.
+
+All original comments in the copied files are preserved as-is.
