@@ -288,8 +288,9 @@ enum ZipExtractor {
         path: String,
         onProgress: (UInt64) -> Void
     ) throws -> UInt64 {
+        var dummy: UInt8 = 0
         var stream = compression_stream(
-            dst_ptr: nil, dst_size: 0, src_ptr: nil, src_size: 0, state: nil)
+            dst_ptr: &dummy, dst_size: 0, src_ptr: &dummy, src_size: 0, state: nil)
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
             == COMPRESSION_STATUS_OK else {
             throw ZipExtractorError.inflateFailed(path)
