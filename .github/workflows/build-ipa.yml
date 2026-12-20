@@ -1,0 +1,113 @@
+# ViceSubtitles 未签名 IPA 构建
+#
+# 产物：ViceSubtitles-unsigned.ipa（未签名，需用 TrollStore（巨魔）永久签名 /
+# Sideloadly 以自己的 Apple ID 侧载签名后安装，免费账号签名 7 天有效）。
+#
+# 说明：
+# - 工程由 XcodeGen 从 project.yml 生成，.xcodeproj 不需要提交进仓库。
+# - project.yml 的 sources 为目录通配，将来加入 C++ 桥接文件
+#   （.cpp / .hpp / .mm 等）时只要放进 sources 覆盖的目录，
+#   本 workflow 无需修改即可一并编译。
+# - 本 workflow 假设仓库根目录即 app/ 的内容（project.yml 在根目录）；
+#   若把整个目标目录推上去、project.yml 在 app/ 子目录下，也能自动识别。
+
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ViceSubtitles (unsigned IPA)
+    # macos-15 自带 Xcode 16，可编译 deployment target 16.0 的工程；
+    # 如遇 runner 镜像问题，可改回 macos-14（Xcode 15）同样可用。
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Locate project.yml
+        id: locate
+        run: |
+          if [ -f "project.yml" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "app/project.yml" ]; then
+            echo "dir=app" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::project.yml not found at repo root or app/"
+            exit 1
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          xcodegen generate --spec project.yml
+          ls -la
+
+      - name: Build (Release, iphoneos, no code signing)
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ViceSubtitles.xcodeproj \
+            -scheme ViceSubtitles \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/ViceSubtitles.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::ViceSubtitles.app not found at $APP_PATH"
+            find build -name "*.app" -maxdepth 6 || true
+            exit 1
+          fi
+
+          echo "== App bundle =="
+          ls -la "$APP_PATH"
+          echo "== MinimumOSVersion =="
+          plutil -extract MinimumOSVersion raw "$APP_PATH/Info.plist" || true
+
+          rm -rf Payload ViceSubtitles-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          # ditto 打包可保留 .app 内的符号链接与扩展属性，是手工打 IPA 的常用方式
+          ditto -c -k --sequesterRsrc --keepParent Payload ViceSubtitles-unsigned.ipa
+
+          echo "== IPA =="
+          ls -lh ViceSubtitles-unsigned.ipa
+          unzip -l ViceSubtitles-unsigned.ipa | head -50
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ViceSubtitles-unsigned-ipa
+          path: ${{ steps.locate.outputs.dir }}/ViceSubtitles-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
