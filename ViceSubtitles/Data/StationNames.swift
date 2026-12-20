@@ -109,5 +109,12 @@ enum StationNames {
         "vice city rap radio": "罪恶城说唱电台",
         "wktt talk radio": "WKTT 谈话电台",
         "worldwide fm": "全球 FM",
+        // 别名（游戏内短名/变体，真机反馈补齐）
+        "the wipe": "怀普谈话电台",
+        "wktt": "WKTT 谈话电台",
+        "vcrr": "罪恶城说唱电台",
+        "circoloco": "Circoloco 唱片电台",
+        "the chamber": "密室 106.6",
+        "emotion": "情感 98.3",
     ]
 }
