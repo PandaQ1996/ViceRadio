@@ -1,0 +1,119 @@
+# ViceSubtitles — GTA6 电台/歌词/广告/新闻双语字幕（iPadOS 16.6 原生版）
+#
+# 生成工程：  xcodegen generate
+# 然后打开 ViceSubtitles.xcodeproj，选 iPad 目标签名后运行/归档。
+#
+# 约束（勿改）：
+# - deployment target 16.0，目标设备 iPad mini 6 / iPadOS 16.6
+# - 只用 iPadOS 16.6 可用 API：禁用 @Observable、Liquid Glass、
+#   ContentUnavailableView 等新 API，状态管理用 ObservableObject
+# - iPad only（TARGETED_DEVICE_FAMILY = 2）
+# - 零第三方依赖：SQLite 用系统 libsqlite3 C API，解压用系统 Compression 框架
+
+name: ViceSubtitles
+
+options:
+  bundleIdPrefix: com.pandaq
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    # 未签名 IPA + TrollStore（巨魔）永久签名安装：
+    # 不配置任何签名证书/Team 依赖，构建时关闭代码签名，
+    # 打包成未签名 .ipa 后用 TrollStore 安装。
+    # 本地真机调试需要签名时，临时在 Xcode 里改回 Automatic + 选 Team。
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    # entitlements 只用常规组合：本工程不带自定义 .entitlements 文件，
+    # 不申请特殊权限，避免 TrollStore 安装失败。
+    # 麦克风权限说明 + UIBackgroundModes audio 在 Info.plist 里照常声明。
+
+targets:
+  ViceSubtitles:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      # 递归包含 Swift 源码 + Native/ 下 ObjC++ 桥（.h/.mm）与
+      # Native/Engine/ 的 C++ 引擎核心（8 个 .cpp + .hpp 头文件）。
+      # NOTICE 是出处/授权说明文本，不进 bundle。
+      - path: ViceSubtitles
+        excludes:
+          - "Native/Engine/NOTICE"
+    info:
+      path: ViceSubtitles/Info.plist
+      properties:
+        CFBundleDisplayName: ViceSubtitles
+        CFBundleName: ViceSubtitles
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        # 麦克风用途说明（中文，系统权限弹窗展示）
+        NSMicrophoneUsageDescription: ViceSubtitles 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
+        # 后台音频：切到后台/锁屏时继续采集麦克风识别
+        UIBackgroundModes:
+          - audio
+        # iPad 横竖屏全支持
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # SwiftUI 生命周期 + 空 LaunchScreen，避免 iPad 上黑边/缩放模式
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIRequiresFullScreen: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pandaq.vicesubtitles
+        PRODUCT_NAME: ViceSubtitles
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+        # C++ 指纹引擎（Native/Engine/，上游 C++20 核心）+ ObjC++ 桥
+        # （Native/VSEngineBridge.h/.mm），Swift 经 bridging header 调用。
+        CLANG_CXX_LANGUAGE_STANDARD: "gnu++20"
+        CLANG_CXX_LIBRARY: "libc++"
+        SWIFT_OBJC_BRIDGING_HEADER: ViceSubtitles/ViceSubtitles-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/ViceSubtitles/Native
+          - $(SRCROOT)/ViceSubtitles/Native/Engine
+        # 与上游 CMake 对齐：-fno-math-errno（-O3 见 Release 配置）。
+        OTHER_CPLUSPLUSFLAGS:
+          - $(inherited)
+          - -fno-math-errno
+        # entitlements 常规组合：不设 CODE_SIGN_ENTITLEMENTS、无签名 Team，
+        # 未签名 IPA + TrollStore 安装（见上方 base settings 注释）。
+      configs:
+        Release:
+          # 引擎是计算密集型指纹匹配，Release 用 -O3（上游同为 -O3）。
+          OTHER_CPLUSPLUSFLAGS:
+            - $(inherited)
+            - -O3
+            - -fno-math-errno
+    dependencies:
+      # 字幕库查询：系统 SQLite C API（Data/SubtitleStore.swift）
+      - sdk: libsqlite3.tbd
+      # 引擎 police_matcher 的 WVT1/SPF1 模板 zlib 解压（iOS 系统 libz）
+      - sdk: libz.tbd
+      # 资源包解压：系统 Compression 框架 inflate（Resources/ZipExtractor.swift）
+      - sdk: Compression.framework
+      # 麦克风采集（Audio/AudioCapture.swift）
+      - sdk: AVFoundation.framework
+
+schemes:
+  ViceSubtitles:
+    build:
+      targets:
+        ViceSubtitles: all
+    run:
+      config: Debug
+    archive:
+      config: Release
