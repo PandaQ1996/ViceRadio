@@ -172,6 +172,8 @@ enum ResourcePackConfig {
 enum ResourcePackState: Equatable {
     case notDownloaded
     case downloading(progress: Double)
+    /// 已暂停，可断点续传（resumeData 已持久化，杀进程不丢）。
+    case paused(progress: Double)
     case extracting(progress: Double)
     case ready
     case failed(message: String)
@@ -187,6 +189,7 @@ enum ResourcePackState: Equatable {
         switch self {
         case .notDownloaded: return "未下载"
         case .downloading(let progress): return "下载中 \(Int(progress * 100))%"
+        case .paused(let progress): return "已暂停 \(Int(progress * 100))%，可继续下载"
         case .extracting(let progress): return "解压中 \(Int(progress * 100))%"
         case .ready: return "已就绪"
         case .failed(let message): return "失败：\(message)"
@@ -199,7 +202,22 @@ enum ResourcePackState: Equatable {
 ///
 /// 下载用 URLSessionDownloadTask 带进度回调；解压用 ZipExtractor
 /// （系统 Compression 框架，零第三方依赖）。
+/// 下载实时信息（速度/剩余时间/字节数），资源包页展示。
+struct DownloadProgress: Equatable {
+    var fraction: Double = 0
+    var bytesWritten: Int64 = 0
+    var totalBytes: Int64 = 0
+    var bytesPerSecond: Double = 0
+    /// 预计剩余秒数，速度未知时 nil。
+    var etaSeconds: Double? {
+        guard bytesPerSecond > 0, totalBytes > bytesWritten else { return nil }
+        return Double(totalBytes - bytesWritten) / bytesPerSecond
+    }
+}
+
 final class ResourcePackManager: NSObject, ObservableObject {
+    /// 各包下载实时信息（速度/ETA），下载中约 4 次/秒刷新。
+    @Published private(set) var downloadInfo: [ResourcePackKind: DownloadProgress] = [:]
     @Published private(set) var basePackState: ResourcePackState = .notDownloaded
     @Published private(set) var policePackState: ResourcePackState = .notDownloaded
 
@@ -210,12 +228,34 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     private static let policeEnabledKey = "resourcePacks.policeEnabled"
 
-    private lazy var session: URLSession = URLSession(
-        configuration: .default,
-        delegate: self,
-        delegateQueue: nil
-    )
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.default
+        // 网络抖动/代理断开时等待恢复而不是直接失败；
+        // 大文件走系统流式写盘（downloadTask 本身不占内存）。
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 24 * 3600
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
     private var activeTasks: [ResourcePackKind: URLSessionDownloadTask] = [:]
+    /// 速度采样（EMA 平滑）+ 进度节流：didWriteData 回调极频繁，
+    /// 每次都刷 @Published 会把主队列塞爆（V3 大文件下载闪退主因）。
+    private var speedSamples: [ResourcePackKind: (time: Date, bytes: Int64, ema: Double)] = [:]
+    private var lastProgressPublish: [ResourcePackKind: Date] = [:]
+    /// delegate 队列上的最近进度（失败保存断点时读，避免跨线程读 @Published）。
+    private var lastFraction: [ResourcePackKind: Double] = [:]
+
+    /// resumeData 持久化位置（暂停/失败/杀进程后继续下载）。
+    private func resumeDataURL(for kind: ResourcePackKind) -> URL {
+        AppPaths.resourcePacksDirectory
+            .appendingPathComponent("\(kind.directoryName).resume")
+    }
+    private func resumeProgressKey(for kind: ResourcePackKind) -> String {
+        "resourcePacks.resumeProgress.\(kind.rawValue)"
+    }
+    private func savedResumeProgress(for kind: ResourcePackKind) -> Double {
+        UserDefaults.standard.double(forKey: resumeProgressKey(for: kind))
+    }
 
     override init() {
         policePackEnabled = UserDefaults.standard.bool(forKey: Self.policeEnabledKey)
@@ -240,13 +280,19 @@ final class ResourcePackManager: NSObject, ObservableObject {
         if AppPaths.missingBaseLibraries.isEmpty {
             basePackState = .ready
         } else if !basePackState.isBusy {
-            basePackState = .notDownloaded
+            basePackState = FileManager.default.fileExists(
+                atPath: resumeDataURL(for: .base).path)
+                ? .paused(progress: savedResumeProgress(for: .base))
+                : .notDownloaded
         }
         // 警用库（二期）：定位到 police 库文件即视为就绪。
         if AppPaths.locatePacks(in: AppPaths.packDirectory(for: .police))[.police] != nil {
             policePackState = .ready
         } else if !policePackState.isBusy {
-            policePackState = .notDownloaded
+            policePackState = FileManager.default.fileExists(
+                atPath: resumeDataURL(for: .police).path)
+                ? .paused(progress: savedResumeProgress(for: .police))
+                : .notDownloaded
         }
     }
 
@@ -272,16 +318,53 @@ final class ResourcePackManager: NSObject, ObservableObject {
             )), for: kind)
             return
         }
-        let task = session.downloadTask(with: ResourcePackConfig.url(for: kind))
+        // 有断点数据则续传（暂停/失败/杀进程后），否则全新下载。
+        let task: URLSessionDownloadTask
+        if let resumeData = try? Data(contentsOf: resumeDataURL(for: kind)),
+           !resumeData.isEmpty {
+            task = session.downloadTask(withResumeData: resumeData)
+        } else {
+            task = session.downloadTask(with: ResourcePackConfig.url(for: kind))
+        }
         task.taskDescription = kind.rawValue
         activeTasks[kind] = task
-        setState(.downloading(progress: 0), for: kind)
+        speedSamples[kind] = nil
+        setState(.downloading(progress: savedResumeProgress(for: kind)), for: kind)
         task.resume()
+    }
+
+    /// 暂停下载：生成 resumeData 并持久化，之后可断点续传。
+    func pauseDownload(_ kind: ResourcePackKind) {
+        guard let task = activeTasks[kind] else { return }
+        activeTasks[kind] = nil
+        let progress: Double
+        if case .downloading(let value) = state(for: kind) {
+            progress = value
+        } else {
+            progress = savedResumeProgress(for: kind)
+        }
+        task.cancel(byProducingResumeData: { [weak self] data in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                try? FileManager.default.createDirectory(
+                    at: AppPaths.resourcePacksDirectory,
+                    withIntermediateDirectories: true)
+                try? data.write(to: self.resumeDataURL(for: kind), options: .atomic)
+                UserDefaults.standard.set(
+                    progress, forKey: self.resumeProgressKey(for: kind))
+                self.setState(.paused(progress: progress), for: kind)
+            } else {
+                // 服务器不支持断点时退回未下载（下次全新下载）。
+                self.setState(.notDownloaded, for: kind)
+            }
+        })
     }
 
     func cancelDownload(_ kind: ResourcePackKind) {
         activeTasks[kind]?.cancel()
         activeTasks[kind] = nil
+        try? FileManager.default.removeItem(at: resumeDataURL(for: kind))
+        UserDefaults.standard.removeObject(forKey: resumeProgressKey(for: kind))
         setState(.notDownloaded, for: kind)
     }
 
@@ -327,6 +410,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
     /// 下载完成：先把临时文件挪到稳定位置（回调返回后系统会删临时文件），
     /// 再在后台队列解压导入。
     private func importDownloadedPack(kind: ResourcePackKind, temporaryURL: URL) {
+        try? FileManager.default.removeItem(at: resumeDataURL(for: kind))
+        UserDefaults.standard.removeObject(forKey: resumeProgressKey(for: kind))
         let fileManager = FileManager.default
         let stagingURL = AppPaths.resourcePacksDirectory
             .appendingPathComponent("\(kind.directoryName).zip")
@@ -404,7 +489,32 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
         totalBytesExpectedToWrite: Int64
     ) {
         guard let kind = kind(for: downloadTask), totalBytesExpectedToWrite > 0 else { return }
+        // 节流：最多 4 次/秒刷 UI，避免主队列被进度回调塞爆闪退。
+        let now = Date()
+        if let last = lastProgressPublish[kind],
+           now.timeIntervalSince(last) < 0.25,
+           totalBytesWritten < totalBytesExpectedToWrite {
+            return
+        }
+        lastProgressPublish[kind] = now
+        // 速度 EMA 平滑（采样间隔内的瞬时速度）。
+        var ema = speedSamples[kind]?.ema ?? 0
+        if let sample = speedSamples[kind] {
+            let dt = now.timeIntervalSince(sample.time)
+            if dt > 0.05 {
+                let instant = Double(totalBytesWritten - sample.bytes) / dt
+                ema = ema > 0 ? ema * 0.7 + instant * 0.3 : instant
+            }
+        }
+        speedSamples[kind] = (now, totalBytesWritten, ema)
         let progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        lastFraction[kind] = progress
+        let info = DownloadProgress(
+            fraction: progress, bytesWritten: totalBytesWritten,
+            totalBytes: totalBytesExpectedToWrite, bytesPerSecond: ema)
+        DispatchQueue.main.async { [weak self] in
+            self?.downloadInfo[kind] = info
+        }
         setState(.downloading(progress: progress), for: kind)
     }
 
@@ -422,6 +532,20 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
         guard let error, let kind = kind(for: task) else { return }
         activeTasks[kind] = nil
         if (error as NSError).code == NSURLErrorCancelled {
+            return
+        }
+        // 网络中断等失败：保存系统给的 resumeData，可断点续传不重下。
+        let nsError = error as NSError
+        if let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+           !resumeData.isEmpty {
+            try? FileManager.default.createDirectory(
+                at: AppPaths.resourcePacksDirectory,
+                withIntermediateDirectories: true)
+            try? resumeData.write(to: resumeDataURL(for: kind), options: .atomic)
+            let progress = lastFraction[kind] ?? savedResumeProgress(for: kind)
+            UserDefaults.standard.set(
+                progress, forKey: resumeProgressKey(for: kind))
+            setState(.paused(progress: progress), for: kind)
             return
         }
         setState(.failed(message: "下载失败：\(error.localizedDescription)"), for: kind)

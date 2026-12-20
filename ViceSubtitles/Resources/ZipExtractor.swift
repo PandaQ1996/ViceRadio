@@ -258,14 +258,17 @@ enum ZipExtractor {
         switch entry.method {
         case 0: // stored：分块拷贝
             while remaining > 0 {
-                let want = Int(min(UInt64(chunkSize), remaining))
-                guard let chunk = try handle.read(upToCount: want), !chunk.isEmpty else {
-                    throw ZipExtractorError.corruptedArchive("条目数据不完整：\(entry.path)")
+                // autoreleasepool 防大文件分块 Data 累积涨内存（V4 防闪退）。
+                try autoreleasepool {
+                    let want = Int(min(UInt64(chunkSize), remaining))
+                    guard let chunk = try handle.read(upToCount: want), !chunk.isEmpty else {
+                        throw ZipExtractorError.corruptedArchive("条目数据不完整：\(entry.path)")
+                    }
+                    try output.write(contentsOf: chunk)
+                    remaining -= UInt64(chunk.count)
+                    written += UInt64(chunk.count)
+                    onProgress(entry.compressedSize - remaining)
                 }
-                try output.write(contentsOf: chunk)
-                remaining -= UInt64(chunk.count)
-                written += UInt64(chunk.count)
-                onProgress(entry.compressedSize - remaining)
             }
         case 8: // deflate：Compression 流式解码
             written = try inflateStream(
@@ -326,7 +329,9 @@ enum ZipExtractor {
             }
             let produced = chunkSize - stream.dst_size
             if produced > 0 {
-                try output.write(contentsOf: Data(outputBuffer[0..<produced]))
+                try autoreleasepool {
+                    try output.write(contentsOf: Data(outputBuffer[0..<produced]))
+                }
                 written += UInt64(produced)
             }
             // 未消费输入保留到下一轮（src_size 为剩余量，指针已前移）。
