@@ -36,6 +36,23 @@ struct RecognitionDiagnostic: Equatable {
 /// - 认出的电台/库/轨号变化与时间点。
 /// 不记录音频本身，不上传任何数据；导出完全由用户手动分享。
 final class DiagnosticLog: ObservableObject {
+    /// 全局共享实例：识别（SubtitleViewModel）与资源包下载/导入
+    /// （ResourcePackManager）写同一份日志，导出/反馈时一并带上。
+    static let shared = DiagnosticLog()
+
+    /// 设备型号标识（如 iPad14,1）+ 系统 + App 版本，反馈邮件附带。
+    static var deviceDescription: String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        let machine = withUnsafeBytes(of: &systemInfo.machine) { buffer in
+            String(cString: buffer.baseAddress!.assumingMemoryBound(to: CChar.self))
+        }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "设备=\(UIDevice.current.model) (\(machine)) "
+            + "系统=\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) "
+            + "Vice Radio \(version) (\(build))"
+    }
     /// 最近日志行（诊断页预览，最新在最后）。
     @Published private(set) var recentLines: [String] = []
     /// 本次会话日志文件（导出用；首次记录时创建）。
@@ -62,7 +79,27 @@ final class DiagnosticLog: ObservableObject {
     }()
 
     init() {
-        log("SESSION", "诊断日志开始 设备=\(UIDevice.current.model) 系统=\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+        log("SESSION", "诊断日志开始 \(Self.deviceDescription)")
+    }
+
+    /// 资源包下载/导入/解压事件（V5：此前下载失败日志里什么都没有）。
+    func logPack(_ message: String) {
+        log("PACK", message)
+    }
+
+    /// 「发送给Rio」反馈邮件正文：设备/系统/版本 + 用户填写的症状。
+    func feedbackMailBody(symptom: String) -> String {
+        """
+        Rio 你好，我在使用 Vice Radio 时遇到了问题。
+
+        【问题症状】
+        \(symptom.isEmpty ? "（未填写）" : symptom)
+
+        【设备信息】
+        \(Self.deviceDescription)
+
+        诊断日志见附件。
+        """
     }
 
     deinit {
