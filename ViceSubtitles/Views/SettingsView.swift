@@ -134,6 +134,17 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section("帮助") {
+                NavigationLink {
+                    GuideView()
+                } label: {
+                    Label("操作指引", systemImage: "questionmark.circle")
+                }
+                Text("隐藏功能栏、专注模式、资源包外部导入等操作说明。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("关于") {
                 LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-")
                 LabeledContent("系统要求", value: "iPadOS 16.0+")
@@ -148,6 +159,53 @@ struct SettingsView: View {
         .tint(settings.accentTheme.color)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 操作指引页：主界面手势、功能栏、资源包导入步骤。
+struct GuideView: View {
+    var body: some View {
+        Form {
+            Section("开始识别") {
+                guideRow("mic.fill", "点右下角「开始」或底部功能栏「开始识别」，把 iPad 放在电视/音箱旁，音量适中即可；识别到电台后字幕自动同步显示。")
+                guideRow("cpu", "首次使用先在设置里把引擎切到「C++ 指纹引擎」，并下载基础资源包；Mock 引擎只是演示界面。")
+            }
+
+            Section("功能栏与专注模式") {
+                guideRow("hand.tap", "隐藏/显示功能栏：点按屏幕任意空白处。识别中功能栏默认隐藏，点一下空白处呼出，再点一下隐藏。")
+                guideRow("textformat.size", "底部功能栏可调字号、深浅色与主题色；右下角胶囊按钮随时开始/暂停识别。")
+                guideRow("eye", "专注模式：点右上角眼睛图标进入，纯黑背景只留字幕；再点任意处或眼睛图标退出。")
+                guideRow("rectangle.split.2x1", "布局切换：右上角第一个图标在左右分栏与居中布局间切换；地球图标切换字幕语言（双语/仅中文/仅英文）。")
+            }
+
+            Section("资源包下载与外部导入") {
+                guideRow("arrow.down.circle", "方式一（App 内下载）：资源包页点「下载」，可暂停/继续；大包下载时请保持 App 在前台并用 Wi-Fi。")
+                guideRow("doc.on.doc", "方式二（外部导入，更稳）：资源包页「下载直链」区点「复制直链」，用 Safari 或电脑打开直链下载 zip。")
+                guideRow("folder", "把下载好的 zip 存入 iPad「文件」App（Safari 下载默认在「文件」的下载文件夹；电脑下载的可经隔空投送/数据线传入）。")
+                guideRow("square.and.arrow.down", "回到 Vice Radio 资源包页，点对应资源包的「导入」，在文件选择器里选中该 zip，等待校验解压完成显示「已导入」。")
+                guideRow("shield.lefthalf.filled", "警用对讲库默认关闭：先打开「启用警用对讲库」开关，再下载或导入 police_pack.zip（约 1.87 GiB，预留约 4.5 GB 空间）。")
+            }
+
+            Section("出问题时") {
+                guideRow("waveform.path.ecg", "识别不准/下载失败：进「诊断」页看电平与匹配分数，点「发送给 Rio」填症状并附日志反馈。")
+                guideRow("arrow.counterclockwise", "资源包损坏：在资源包页删除后重新下载，或用外部导入替换。")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(ViceBackground())
+        .navigationTitle("操作指引")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func guideRow(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .foregroundColor(VicePalette.bayCyan)
+                .frame(width: 24)
+            Text(text)
+                .font(.subheadline)
+        }
+        .padding(.vertical, 2)
     }
 }
 

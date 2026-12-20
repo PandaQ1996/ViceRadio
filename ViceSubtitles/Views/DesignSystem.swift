@@ -90,6 +90,7 @@ struct StationTheme {
         ("stockyard", "stockyard-fm"), ("symphony", "symphony-fm"),
         ("the wipe", "the-wipe"), ("v-rock", "v-rock"),
         ("vcrr", "vcrr"), ("vice city rap", "vcrr"),
+        ("vice city police", "vice-city-police"), ("police", "vice-city-police"),
         ("vice city fm", "vice-city-fm"), ("wktt", "wktt"),
         ("hit the bricks", "wktt"), ("richard bastion", "wktt"),
         ("dr. nita", "the-wipe"), ("el otro lado", "the-wipe"), ("she got assets", "the-wipe"),
@@ -127,6 +128,9 @@ struct StationTheme {
         "v-rock": (Color(red: 0.28, green: 0.06, blue: 0.05), Color(red: 0.46, green: 0.12, blue: 0.08)),
         "vcrr": (Color(red: 0.28, green: 0.20, blue: 0.03), Color(red: 0.46, green: 0.34, blue: 0.06)),
         "vice-city-fm": (Color(red: 0.06, green: 0.10, blue: 0.34), Color(red: 0.30, green: 0.08, blue: 0.36)),
+        // 警察对讲：VCPD 警徽蓝（白/蓝涂装），深蓝渐变衬透明警徽，
+        // 与电台图标同为透明底 + 主题色辉光呈现。
+        "vice-city-police": (Color(red: 0.03, green: 0.10, blue: 0.28), Color(red: 0.08, green: 0.22, blue: 0.45)),
         "wktt": (Color(red: 0.32, green: 0.10, blue: 0.03), Color(red: 0.50, green: 0.18, blue: 0.06)),
         "worldwide-fm": (Color(red: 0.16, green: 0.05, blue: 0.30), Color(red: 0.28, green: 0.10, blue: 0.46)),
     ]
@@ -149,7 +153,10 @@ struct StationTheme {
             hash = hash &* 0x100000001b3
         }
         let lower = name.lowercased()
-        let logoAsset = logoKeywords.first { lower.contains($0.0) }?.1
+        // 警察对讲无电台名，按库类型直接用 VCPD 警徽图标。
+        let logoAsset = library == .police
+            ? "vice-city-police"
+            : logoKeywords.first { lower.contains($0.0) }?.1
         // 专属主题色优先（logo 主色深色渐变），无匹配走哈希色板。
         let palette = logoAsset.flatMap { stationPalettes[$0] }
             ?? (name.isEmpty

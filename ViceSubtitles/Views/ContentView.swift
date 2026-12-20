@@ -316,6 +316,17 @@ struct ContentView: View {
                    value: viewModel.stationName)
     }
 
+    /// 当前行说话人：有值用原值；警察对讲且为空时兜底调度员。
+    private var displaySpeaker: String? {
+        if let speaker = viewModel.currentLine?.speaker, !speaker.isEmpty {
+            return speaker
+        }
+        if viewModel.libraryKind == .police, viewModel.currentLine != nil {
+            return "Central/heli dispatch"
+        }
+        return nil
+    }
+
     private var stationSubtitle: String {
         if let title = viewModel.contentTitle {
             return title
@@ -329,7 +340,10 @@ struct ContentView: View {
 
     private func subtitlePanel(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 26) {
-            if !focusMode, let speaker = viewModel.currentLine?.speaker, !speaker.isEmpty {
+            // 说话人胶囊（字幕上方）：警用对讲库内说话人多为
+            // Central/heli dispatch（显示「调度员」），个别行 speaker
+            // 为空时按调度员兜底，保证警察对讲始终有说话人标识。
+            if !focusMode, let speaker = displaySpeaker, !speaker.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "person.wave.2.fill").font(.caption)
                     if let zh = SpeakerNames.chineseName(for: speaker) {

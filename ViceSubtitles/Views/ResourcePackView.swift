@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
@@ -6,6 +7,8 @@ struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
     /// 正在为哪个包选文件导入（V5 外部导入）。
     @State private var importingKind: ResourcePackKind?
+    /// 刚复制直链的包（按钮短暂显示「已复制」）。
+    @State private var copiedKind: ResourcePackKind?
 
     var body: some View {
         Form {
@@ -26,6 +29,17 @@ struct ResourcePackView: View {
                 Text("警用对讲库")
             } footer: {
                 Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。大包也可在电脑上下载 zip 后点「导入」。")
+            }
+
+            // 外部下载直链 + 复制按钮：App 内下载失败时，复制直链到
+            // Safari/电脑下载 zip，再回本页点「导入」。
+            Section {
+                directLinkRow(kind: .base, url: ResourcePackConfig.basePackURL)
+                directLinkRow(kind: .police, url: ResourcePackConfig.policePackURL)
+            } header: {
+                Text("下载直链（外部导入用）")
+            } footer: {
+                Text("复制直链，用 Safari 或电脑下载 zip 并存入「文件」App，再点上方对应资源包的「导入」选择该 zip。警用包约 1.87 GiB，建议 Wi-Fi 下载。")
             }
 
             Section("存储") {
@@ -212,6 +226,34 @@ struct ResourcePackView: View {
                 .buttonStyle(.bordered)
             }
         }
+    }
+
+    private func directLinkRow(kind: ResourcePackKind, url: URL) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(kind.displayName)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = url.absoluteString
+                    copiedKind = kind
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        if copiedKind == kind { copiedKind = nil }
+                    }
+                } label: {
+                    Label(copiedKind == kind ? "已复制" : "复制直链",
+                          systemImage: copiedKind == kind
+                              ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+            }
+            Text(url.absoluteString)
+                .font(.footnote.monospaced())
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 2)
     }
 
     private func stateColor(_ state: ResourcePackState) -> Color {
