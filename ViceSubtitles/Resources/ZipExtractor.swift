@@ -288,9 +288,11 @@ enum ZipExtractor {
         path: String,
         onProgress: (UInt64) -> Void
     ) throws -> UInt64 {
-        var dummy: UInt8 = 0
+        let dummy = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        dummy.initialize(to: 0)
+        defer { dummy.deallocate() }
         var stream = compression_stream(
-            dst_ptr: &dummy, dst_size: 0, src_ptr: &dummy, src_size: 0, state: nil)
+            dst_ptr: dummy, dst_size: 0, src_ptr: UnsafePointer(dummy), src_size: 0, state: nil)
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
             == COMPRESSION_STATUS_OK else {
             throw ZipExtractorError.inflateFailed(path)
@@ -315,9 +317,9 @@ enum ZipExtractor {
             let flags: Int32 = remaining == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
             let status: compression_status = inputBuffer.withUnsafeMutableBufferPointer { src in
                 outputBuffer.withUnsafeMutableBufferPointer { dst in
-                    stream.src_ptr = UnsafePointer(src.baseAddress)
+                    stream.src_ptr = UnsafePointer(src.baseAddress ?? dummy)
                     stream.src_size = src.count
-                    stream.dst_ptr = dst.baseAddress
+                    stream.dst_ptr = dst.baseAddress ?? dummy
                     stream.dst_size = dst.count
                     return compression_stream_process(&stream, flags)
                 }
@@ -328,9 +330,9 @@ enum ZipExtractor {
                 written += UInt64(produced)
             }
             // 未消费输入保留到下一轮（src_size 为剩余量，指针已前移）。
-            if stream.src_size > 0, let srcPtr = stream.src_ptr {
+            if stream.src_size > 0 {
                 inputBuffer = Array(UnsafeBufferPointer(
-                    start: srcPtr, count: stream.src_size))
+                    start: stream.src_ptr, count: stream.src_size))
             } else {
                 inputBuffer = []
             }
