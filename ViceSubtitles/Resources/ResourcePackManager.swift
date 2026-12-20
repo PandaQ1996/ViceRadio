@@ -239,8 +239,21 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     private static let policeEnabledKey = "resourcePacks.policeEnabled"
 
+    /// 后台下载完成时系统唤醒 App 的回调（AppDelegate 转交，
+    /// urlSessionDidFinishEvents 里调用，告诉系统事件处理完毕）。
+    var backgroundCompletionHandler: (() -> Void)?
+
+    /// 后台 URLSession：锁屏/切后台/被系统杀进程后下载由系统接管继续，
+    /// 完成时唤醒 App 走解压流程（此前 .default 配置一锁屏就暂停）。
+    /// identifier 全 App 唯一，重启后用同一 identifier 重连未完成任务。
+    static let backgroundSessionIdentifier = "com.pandaq.vicesubtitles.resourcepacks"
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.default
+        let config = URLSessionConfiguration.background(
+            withIdentifier: Self.backgroundSessionIdentifier)
+        // 非 discretionary：不让系统为了省电把大文件下载无限期推迟。
+        config.isDiscretionary = false
+        // 下载完成/失败时系统在后台唤醒 App 交付事件。
+        config.sessionSendsLaunchEvents = true
         // 网络抖动/代理断开时等待恢复而不是直接失败；
         // 大文件走系统流式写盘（downloadTask 本身不占内存）。
         config.waitsForConnectivity = true
@@ -268,10 +281,52 @@ final class ResourcePackManager: NSObject, ObservableObject {
         UserDefaults.standard.double(forKey: resumeProgressKey(for: kind))
     }
 
+    /// 全 App 共用一个实例：后台 session identifier 唯一，
+    /// 多个实例同 identifier 建 session 会互相抢任务回调。
+    static let shared = ResourcePackManager()
+
     override init() {
         policePackEnabled = UserDefaults.standard.bool(forKey: Self.policeEnabledKey)
         super.init()
         refreshStatesFromDisk()
+        // 立即创建后台 session 并重连锁屏/杀进程期间未完成的任务，
+        // 恢复进度显示；完成事件也会经 delegate 交付。
+        reconnectBackgroundTasks()
+        // 上次下载/导入已完成但解压中途被杀：暂存 zip 完整则续解压。
+        resumePendingExtraction()
+    }
+
+    private func reconnectBackgroundTasks() {
+        session.getAllTasks { [weak self] tasks in
+            guard let self else { return }
+            for case let task as URLSessionDownloadTask in tasks
+            where task.state == .running || task.state == .suspended {
+                guard let kind = self.kind(for: task) else { continue }
+                self.activeTasks[kind] = task
+                let progress = self.savedResumeProgress(for: kind)
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 重连后台下载任务（约 \(Int(progress * 100))%）")
+                self.setState(.downloading(progress: progress), for: kind)
+                if task.state == .suspended { task.resume() }
+            }
+        }
+    }
+
+    private func resumePendingExtraction() {
+        for kind in ResourcePackKind.allCases where state(for: kind) != .ready {
+            let stagingURL = AppPaths.resourcePacksDirectory
+                .appendingPathComponent("\(kind.directoryName).zip")
+            let size = (try? stagingURL.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            guard Int64(size) == ResourcePackConfig.expectedBytes(for: kind)
+            else { continue }
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 发现完整暂存包，续上次未完成的解压")
+            setState(.extracting(progress: 0), for: kind)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.extractAndVerify(kind: kind, stagingURL: stagingURL, source: "续解压")
+            }
+        }
     }
 
     func state(for kind: ResourcePackKind) -> ResourcePackState {
@@ -386,6 +441,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
         activeTasks[kind]?.cancel()
         activeTasks[kind] = nil
         try? FileManager.default.removeItem(at: resumeDataURL(for: kind))
+        // 暂存 zip 一并删，避免下次启动被误判为待续解压。
+        try? FileManager.default.removeItem(at: AppPaths.resourcePacksDirectory
+            .appendingPathComponent("\(kind.directoryName).zip"))
         UserDefaults.standard.removeObject(forKey: resumeProgressKey(for: kind))
         setState(.notDownloaded, for: kind)
     }
@@ -669,6 +727,15 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
             return
         }
         importDownloadedPack(kind: kind, temporaryURL: location)
+    }
+
+    /// 后台事件全部交付完：调用系统给的 completion handler，
+    /// 否则系统会认为 App 处理超时，后续后台唤醒被降权。
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async { [weak self] in
+            self?.backgroundCompletionHandler?()
+            self?.backgroundCompletionHandler = nil
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
