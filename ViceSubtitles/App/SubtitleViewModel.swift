@@ -229,9 +229,10 @@ final class SubtitleViewModel: ObservableObject {
             lastRadioStationName = stationName
         }
         // 放歌锁音乐库：stationName 实为歌手名，头部保留最近电台名/台标。
-        if match.library == .music, let last = lastRadioStationName {
+        if match.library == .music {
             if title == nil { title = stationName }
-            stationName = last
+            // 无最近电台时头部留空显示「尚未识别到电台」，不用歌名冒充电台。
+            stationName = lastRadioStationName
         }
         // 警用库 tracks 无台名/标题，头部固定显示「警察对讲」。
         if match.library == .police, stationName == nil {
