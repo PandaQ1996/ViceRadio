@@ -25,7 +25,7 @@ enum LibraryKind: String, CaseIterable, Codable {
     var engineRole: VSLibraryRole {
         switch self {
         case .radio, .music: return .background
-        case .npc: return .npc
+        case .npc: return VSLibraryRole(rawValue: 1) ?? .background
         case .police: return .police
         }
     }
