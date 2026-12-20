@@ -71,6 +71,58 @@ enum ZipExtractor {
         }
     }
 
+    /// 解压前完整性校验（V5）：中央目录可解析、每条目本地头在文件内、
+    /// 数据范围不越界、压缩方法支持、无加密/不安全路径。
+    /// 下载不完整（缺中央目录）或文件截断在此明确报错，
+    /// 避免解压到一半才失败、或清掉旧包后才发现新包损坏。
+    /// 返回 (条目数, 解压后总字节)。
+    static func validate(zipAt zipURL: URL) throws -> (entries: Int, uncompressedBytes: UInt64) {
+        let handle = try FileHandle(forReadingFrom: zipURL)
+        defer { try? handle.close() }
+        let fileSize = try handle.seekToEnd()
+        guard fileSize > 22 else {
+            throw ZipExtractorError.corruptedArchive("文件只有 \(fileSize) 字节，不是完整的 ZIP")
+        }
+        let entries = try parseCentralDirectory(handle: handle, fileSize: fileSize)
+        guard !entries.isEmpty else {
+            throw ZipExtractorError.corruptedArchive("压缩包内没有任何文件")
+        }
+        var totalUncompressed: UInt64 = 0
+        for entry in entries {
+            guard !entry.isEncrypted else {
+                throw ZipExtractorError.unsupportedFeature("加密条目 \(entry.path)")
+            }
+            guard entry.method == 0 || entry.method == 8 else {
+                throw ZipExtractorError.unsupportedFeature(
+                    "压缩方法 \(entry.method)（\(entry.path)）")
+            }
+            guard !entry.path.hasPrefix("/"),
+                  !entry.path.split(separator: "/").contains("..") else {
+                throw ZipExtractorError.unsafePath(entry.path)
+            }
+            // 本地头 + 文件名/扩展字段 + 数据须完整落在文件内（截断检测）。
+            guard entry.localHeaderOffset + 30 <= fileSize else {
+                throw ZipExtractorError.corruptedArchive(
+                    "条目数据不完整（文件可能未下载完）：\(entry.path)")
+            }
+            try handle.seek(toOffset: entry.localHeaderOffset)
+            let header = [UInt8](try handle.read(upToCount: 30) ?? Data())
+            guard header.count == 30,
+                  Array(header[0..<4]) == [0x50, 0x4B, 0x03, 0x04] else {
+                throw ZipExtractorError.corruptedArchive("本地文件头损坏：\(entry.path)")
+            }
+            let dataStart = entry.localHeaderOffset + 30
+                + UInt64(readUInt16(header, at: 26))
+                + UInt64(readUInt16(header, at: 28))
+            guard dataStart + entry.compressedSize <= fileSize else {
+                throw ZipExtractorError.corruptedArchive(
+                    "条目数据不完整（文件可能未下载完）：\(entry.path)")
+            }
+            totalUncompressed += entry.uncompressedSize
+        }
+        return (entries.count, totalUncompressed)
+    }
+
     // MARK: - 中央目录解析（含 ZIP64）
 
     private struct Entry {

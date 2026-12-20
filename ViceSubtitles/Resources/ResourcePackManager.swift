@@ -161,6 +161,14 @@ enum ResourcePackConfig {
         }
     }
 
+    /// 上游公布的 zip 字节数（下载完成校验完整性用）。
+    static func expectedBytes(for kind: ResourcePackKind) -> Int64 {
+        switch kind {
+        case .base: return 147_961_270
+        case .police: return 2_011_477_971
+        }
+    }
+
     static func url(for kind: ResourcePackKind) -> URL {
         switch kind {
         case .base: return basePackURL
@@ -313,6 +321,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
         ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
             let needGB = Double(requiredBytes) / 1_000_000_000
             let haveGB = Double(available) / 1_000_000_000
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 下载被空间预检拦截：需约 \(needGB) GB，可用约 \(haveGB) GB")
             setState(.failed(message: String(
                 format: "存储空间不足：需预留约 %.1f GB，当前可用约 %.1f GB。", needGB, haveGB
             )), for: kind)
@@ -323,8 +333,12 @@ final class ResourcePackManager: NSObject, ObservableObject {
         if let resumeData = try? Data(contentsOf: resumeDataURL(for: kind)),
            !resumeData.isEmpty {
             task = session.downloadTask(withResumeData: resumeData)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 续传下载 已完成约 \(Int(savedResumeProgress(for: kind) * 100))%")
         } else {
             task = session.downloadTask(with: ResourcePackConfig.url(for: kind))
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 开始下载 \(ResourcePackConfig.url(for: kind).absoluteString)")
         }
         task.taskDescription = kind.rawValue
         activeTasks[kind] = task
@@ -352,15 +366,20 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 try? data.write(to: self.resumeDataURL(for: kind), options: .atomic)
                 UserDefaults.standard.set(
                     progress, forKey: self.resumeProgressKey(for: kind))
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 已暂停 \(Int(progress * 100))%，断点已保存")
                 self.setState(.paused(progress: progress), for: kind)
             } else {
                 // 服务器不支持断点时退回未下载（下次全新下载）。
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 暂停但服务器未给断点数据，下次将重新下载")
                 self.setState(.notDownloaded, for: kind)
             }
         })
     }
 
     func cancelDownload(_ kind: ResourcePackKind) {
+        DiagnosticLog.shared.logPack("\(kind.displayName) 取消下载/导入，断点已清除")
         activeTasks[kind]?.cancel()
         activeTasks[kind] = nil
         try? FileManager.default.removeItem(at: resumeDataURL(for: kind))
@@ -407,11 +426,51 @@ final class ResourcePackManager: NSObject, ObservableObject {
         task.taskDescription.flatMap { ResourcePackKind(rawValue: $0) }
     }
 
+    /// 外部导入（V5）：用户在文件选择器选已下载好的 zip，
+    /// 复制到暂存位置后走与下载相同的校验+解压流程。
+    /// 适合大包用电脑/浏览器/代理工具先下好再导入，避免 App 内下载中断。
+    func importPack(_ kind: ResourcePackKind, from sourceURL: URL) {
+        guard !state(for: kind).isBusy else { return }
+        if kind == .police, !policePackEnabled {
+            setState(.failed(message: "请先开启警用库开关。"), for: kind)
+            return
+        }
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 开始外部导入 文件=\(sourceURL.lastPathComponent)")
+        setState(.extracting(progress: 0), for: kind)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let fileManager = FileManager.default
+            // 文件选择器给的是安全作用域 URL，访问期间须 start/stop。
+            let scoped = sourceURL.startAccessingSecurityScopedResource()
+            defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+            let stagingURL = AppPaths.resourcePacksDirectory
+                .appendingPathComponent("\(kind.directoryName).zip")
+            do {
+                try fileManager.createDirectory(
+                    at: AppPaths.resourcePacksDirectory,
+                    withIntermediateDirectories: true)
+                try? fileManager.removeItem(at: stagingURL)
+                try fileManager.copyItem(at: sourceURL, to: stagingURL)
+                let size = (try? stagingURL.resourceValues(
+                    forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 导入复制完成 \(size) 字节，开始校验")
+            } catch {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 导入复制失败：\(error.localizedDescription)")
+                self.setState(
+                    .failed(message: "导入失败，无法读取所选文件：\(error.localizedDescription)"),
+                    for: kind)
+                return
+            }
+            self.extractAndVerify(kind: kind, stagingURL: stagingURL, source: "外部导入")
+        }
+    }
+
     /// 下载完成：先把临时文件挪到稳定位置（回调返回后系统会删临时文件），
-    /// 再在后台队列解压导入。
+    /// 再在后台队列校验+解压导入。
     private func importDownloadedPack(kind: ResourcePackKind, temporaryURL: URL) {
-        try? FileManager.default.removeItem(at: resumeDataURL(for: kind))
-        UserDefaults.standard.removeObject(forKey: resumeProgressKey(for: kind))
         let fileManager = FileManager.default
         let stagingURL = AppPaths.resourcePacksDirectory
             .appendingPathComponent("\(kind.directoryName).zip")
@@ -423,56 +482,99 @@ final class ResourcePackManager: NSObject, ObservableObject {
             try? fileManager.removeItem(at: stagingURL)
             try fileManager.moveItem(at: temporaryURL, to: stagingURL)
         } catch {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 保存下载文件失败：\(error.localizedDescription)")
             setState(.failed(message: "保存下载文件失败：\(error.localizedDescription)"), for: kind)
             return
         }
-
+        // 完整性：字节数与上游公布值不符 = 下载不完整/被代理截断，
+        // 明确提示重下或外部导入，不进解压（此前只报 zip 损坏看不懂）。
+        let size = (try? stagingURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        let expected = ResourcePackConfig.expectedBytes(for: kind)
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 下载完成 \(size) 字节（预期 \(expected)）")
+        guard Int64(size) == expected else {
+            try? fileManager.removeItem(at: stagingURL)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 下载不完整：\(size)/\(expected) 字节，已丢弃")
+            setState(.failed(message:
+                "下载不完整（\(size)/\(expected) 字节），文件已损坏。请重新下载，或在电脑上下载后用「导入」。"),
+                for: kind)
+            return
+        }
+        try? fileManager.removeItem(at: resumeDataURL(for: kind))
+        UserDefaults.standard.removeObject(forKey: resumeProgressKey(for: kind))
         setState(.extracting(progress: 0), for: kind)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let destination = AppPaths.packDirectory(for: kind)
-            do {
-                // 先清旧目录再解压，避免新旧文件混杂。
-                try? fileManager.removeItem(at: destination)
-                try ZipExtractor.extract(zipAt: stagingURL, to: destination) { progress in
-                    self.setState(.extracting(progress: progress), for: kind)
+            self?.extractAndVerify(kind: kind, stagingURL: stagingURL, source: "下载")
+        }
+    }
+
+    /// 校验 zip 完整性 -> 解压到临时目录 -> 内容校验 -> 替换正式目录。
+    /// 任一步失败都保留旧包（此前先清旧目录，损坏包会毁掉可用旧包），
+    /// 损坏时给明确提示：可重新下载或外部导入。
+    private func extractAndVerify(kind: ResourcePackKind, stagingURL: URL, source: String) {
+        let fileManager = FileManager.default
+        let destination = AppPaths.packDirectory(for: kind)
+        let tempDestination = AppPaths.resourcePacksDirectory
+            .appendingPathComponent("\(kind.directoryName).tmp", isDirectory: true)
+        do {
+            let summary = try ZipExtractor.validate(zipAt: stagingURL)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) zip 校验通过（\(source)）：\(summary.entries) 个条目，"
+                + "解压约 \(summary.uncompressedBytes) 字节，开始解压")
+            try? fileManager.removeItem(at: tempDestination)
+            try ZipExtractor.extract(zipAt: stagingURL, to: tempDestination) { progress in
+                self.setState(.extracting(progress: progress), for: kind)
+            }
+            // 内容校验（在临时目录上做，通过才替换正式目录）。
+            if kind == .police {
+                let located = AppPaths.locatePacks(in: tempDestination)[.police]
+                let hasTemplates = located.map {
+                    fileManager.fileExists(atPath: $0.directory
+                        .appendingPathComponent("dct.entries.bin").path)
+                    && fileManager.fileExists(atPath: $0.directory
+                        .appendingPathComponent("dct.packets.bin").path)
+                } ?? false
+                guard located != nil, hasTemplates else {
+                    throw NSError(domain: "ViceRadio", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "警用包解压后缺失 police 库或 dct 模板文件，包内容可能与预期不符。"])
                 }
+            }
+            if kind == .base {
+                let located = AppPaths.locatePacks(in: tempDestination)
+                let missing = [LibraryKind.radio, .music, .npc]
+                    .filter { located[$0] == nil }
+                guard missing.isEmpty else {
+                    let names = missing.map(\.rawValue).joined(separator: "、")
+                    throw NSError(domain: "ViceRadio", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "资源包解压后缺失 \(names) 库文件（fp_index.bin/subtitles.sqlite），包内容可能与预期不符。"])
+                }
+            }
+            // 校验全过：替换正式目录，删暂存 zip 与断点。
+            try? fileManager.removeItem(at: destination)
+            try fileManager.moveItem(at: tempDestination, to: destination)
+            try? fileManager.removeItem(at: stagingURL)
+            try? fileManager.removeItem(at: resumeDataURL(for: kind))
+            UserDefaults.standard.removeObject(forKey: resumeProgressKey(for: kind))
+            DiagnosticLog.shared.logPack("\(kind.displayName) 解压校验完成，已就绪（\(source)）")
+            setState(.ready, for: kind)
+        } catch {
+            try? fileManager.removeItem(at: tempDestination)
+            let detail = error.localizedDescription
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 校验/解压失败（\(source)）：\(detail)")
+            if let zipError = error as? ZipExtractorError,
+               case .corruptedArchive = zipError {
+                // 损坏包留着没用，删暂存 zip；提示重下或外部导入。
                 try? fileManager.removeItem(at: stagingURL)
-                // 解压后校验：基础包须三库齐全（递归定位，层级容错），
-                // 缺库明确报错而不是假装就绪（zip 层级/内容与预期不符时）。
-                if kind == .police {
-                    // 警用包校验：police 库定位 + DCT 模板齐全才算就绪。
-                    let located = AppPaths.locatePacks(
-                        in: AppPaths.packDirectory(for: .police))[.police]
-                    let fm = FileManager.default
-                    let hasTemplates = located.map {
-                        fm.fileExists(atPath: $0.directory
-                            .appendingPathComponent("dct.entries.bin").path)
-                        && fm.fileExists(atPath: $0.directory
-                            .appendingPathComponent("dct.packets.bin").path)
-                    } ?? false
-                    guard located != nil, hasTemplates else {
-                        self.setState(
-                            .failed(message: "警用包解压后缺失 police 库或 dct 模板文件，包内容可能与预期不符。"),
-                            for: kind
-                        )
-                        return
-                    }
-                }
-                if kind == .base {
-                    let missing = AppPaths.missingBaseLibraries
-                    guard missing.isEmpty else {
-                        let names = missing.map(\.rawValue).joined(separator: "、")
-                        self.setState(
-                            .failed(message: "资源包解压后缺失 \(names) 库文件（fp_index.bin/subtitles.sqlite），包内容可能与预期不符。"),
-                            for: kind
-                        )
-                        return
-                    }
-                }
-                self.setState(.ready, for: kind)
-            } catch {
-                self.setState(.failed(message: error.localizedDescription), for: kind)
+                setState(.failed(message:
+                    "\(detail)。文件已损坏，请重新下载，或在电脑上下载后用「导入」。"),
+                    for: kind)
+            } else {
+                setState(.failed(message: detail), for: kind)
             }
         }
     }
@@ -525,6 +627,15 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
     ) {
         guard let kind = kind(for: downloadTask) else { return }
         activeTasks[kind] = nil
+        // HTTP 错误页也会"下载完成"，先查状态码，别把错误页当 zip 解压。
+        if let http = downloadTask.response as? HTTPURLResponse,
+           !(200...299).contains(http.statusCode) {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 下载失败：HTTP \(http.statusCode)")
+            setState(.failed(message:
+                "下载失败（HTTP \(http.statusCode)），请重试或用「导入」。"), for: kind)
+            return
+        }
         importDownloadedPack(kind: kind, temporaryURL: location)
     }
 
@@ -534,20 +645,28 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
         if (error as NSError).code == NSURLErrorCancelled {
             return
         }
-        // 网络中断等失败：保存系统给的 resumeData，可断点续传不重下。
+        // 网络中断等失败：保存系统给的 resumeData，可断点续传不重下（V5）。
         let nsError = error as NSError
+        let progress = lastFraction[kind] ?? savedResumeProgress(for: kind)
         if let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
            !resumeData.isEmpty {
             try? FileManager.default.createDirectory(
                 at: AppPaths.resourcePacksDirectory,
                 withIntermediateDirectories: true)
             try? resumeData.write(to: resumeDataURL(for: kind), options: .atomic)
-            let progress = lastFraction[kind] ?? savedResumeProgress(for: kind)
             UserDefaults.standard.set(
                 progress, forKey: resumeProgressKey(for: kind))
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 下载中断 \(Int(progress * 100))%："
+                + "\(error.localizedDescription)（code \(nsError.code)），断点已保存可续传")
             setState(.paused(progress: progress), for: kind)
             return
         }
-        setState(.failed(message: "下载失败：\(error.localizedDescription)"), for: kind)
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 下载失败 \(Int(progress * 100))%："
+            + "\(error.localizedDescription)（code \(nsError.code)），无断点数据")
+        setState(.failed(message:
+            "下载失败：\(error.localizedDescription)。可重试，或在电脑上下载后用「导入」。"),
+            for: kind)
     }
 }
