@@ -162,7 +162,12 @@ final class SubtitleViewModel: ObservableObject {
     /// 资源包导入完成/删除后调用，重新定位并打开三库 subtitles.sqlite。
     func reloadSubtitleStore() {
         var stores: [LibraryKind: SubtitleStore] = [:]
-        for (library, files) in AppPaths.locateBasePacks() {
+        var located = AppPaths.locateBasePacks()
+        if let police = AppPaths.locatePacks(
+            in: AppPaths.packDirectory(for: .police))[.police] {
+            located[.police] = police
+        }
+        for (library, files) in located {
             if let store = try? SubtitleStore(databaseURL: files.subtitleDatabaseURL, library: library) {
                 stores[library] = store
             }
@@ -178,6 +183,8 @@ final class SubtitleViewModel: ObservableObject {
     private var levelLogTick = 0
     /// 上次写入日志的认出内容键（库:轨:台名），变化才写 MATCH 行。
     private var lastLoggedStationKey: String?
+    /// 最近识别到的电台名：放歌锁音乐库时头部保留电台名/台标（歌手名进标题）。
+    private var lastRadioStationName: String?
 
     private func observeInputLevel() {
         levelTimer?.invalidate()
@@ -219,6 +226,16 @@ final class SubtitleViewModel: ObservableObject {
         // 含中文会被 StationNames 原样放行；music/npc 不翻译）。
         if match.library == .radio, let raw = stationName {
             stationName = StationNames.displayName(forRawName: raw)
+            lastRadioStationName = stationName
+        }
+        // 放歌锁音乐库：stationName 实为歌手名，头部保留最近电台名/台标。
+        if match.library == .music, let last = lastRadioStationName {
+            if title == nil { title = stationName }
+            stationName = last
+        }
+        // 警用库 tracks 无台名/标题，头部固定显示「警察对讲」。
+        if match.library == .police, stationName == nil {
+            stationName = "警察对讲"
         }
         self.stationName = stationName
         self.contentTitle = title
