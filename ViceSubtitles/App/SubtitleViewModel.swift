@@ -28,6 +28,9 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var previousLine: SubtitleLine?
     @Published private(set) var nextLine: SubtitleLine?
     @Published private(set) var stationName: String?
+    /// 电台中/英文名拆分（V4 两行排版 + 主题色/logo 按英文名匹配）。
+    @Published private(set) var stationNameZH: String?
+    @Published private(set) var stationNameEN: String?
     @Published private(set) var contentTitle: String?
     @Published private(set) var libraryKind: LibraryKind?
     @Published private(set) var inputLevel: Float = 0
@@ -183,8 +186,10 @@ final class SubtitleViewModel: ObservableObject {
     private var levelLogTick = 0
     /// 上次写入日志的认出内容键（库:轨:台名），变化才写 MATCH 行。
     private var lastLoggedStationKey: String?
-    /// 最近识别到的电台名：放歌锁音乐库时头部保留电台名/台标（歌手名进标题）。
-    private var lastRadioStationName: String?
+    /// 最近确认的电台英文名：广告/新闻/映射不到的歌保留它，
+    /// 映射到的歌与 DJ 串场会更新它（切台跟随，V4）。
+    private var lastRadioStationEN: String?
+    private var lastRadioStationZH: String?
 
     private func observeInputLevel() {
         levelTimer?.invalidate()
@@ -213,31 +218,67 @@ final class SubtitleViewModel: ObservableObject {
         // 走内置演示字幕。
         let store = match.trackN != nil ? subtitleStores[match.library] : nil
 
-        // 电台名/标题：优先引擎返回，缺失时查字幕库 tracks 表补齐。
-        var stationName = match.stationName
-        var title = match.title
-        if stationName == nil || title == nil,
-           let trackN = match.trackN,
-           let info = store?.trackInfo(trackN: trackN) {
-            stationName = stationName ?? info.stationName
-            title = title ?? info.title
+        // 轨信息（电台名/标题/类别）：引擎不返回，查字幕库 tracks 表。
+        let info = match.trackN.flatMap { store?.trackInfo(trackN: $0) }
+        var title = match.title ?? info?.title
+        var displayEN: String?
+        var displayZH: String?
+
+        switch match.library {
+        case .radio:
+            // 广告/新闻多台共用，tracks 里的 station_en 不可信：
+            // 不更新电台，保留上一确认电台（无则显示未识别）。
+            if info?.category == "advert" || info?.category == "news" {
+                displayEN = lastRadioStationEN
+                displayZH = lastRadioStationZH
+            } else if let en = info?.stationNameEN ?? match.stationName {
+                let split = StationNames.splitName(
+                    english: en, chinese: info?.stationNameZH)
+                displayEN = split.en
+                displayZH = split.zh
+                lastRadioStationEN = split.en
+                lastRadioStationZH = split.zh
+            } else {
+                displayEN = lastRadioStationEN
+                displayZH = lastRadioStationZH
+            }
+        case .music:
+            // 歌曲查 radio 库 DJ 介绍片段 slug 映射所属电台，
+            // 切台后新歌立即带出新电台名/图标，不再卡上一台。
+            // 跨台同名歌（4 首）优先与上一电台一致的候选；
+            // 映射不到（包内无介绍片段）保留上一电台。
+            let candidates = title.map {
+                subtitleStores[.radio]?.stations(forSongTitle: $0) ?? []
+            } ?? []
+            let chosen = candidates.first { $0 == lastRadioStationEN }
+                ?? candidates.first
+            if let chosen {
+                let split = StationNames.splitName(english: chosen, chinese: nil)
+                displayEN = split.en
+                displayZH = split.zh
+                lastRadioStationEN = split.en
+                lastRadioStationZH = split.zh
+            } else {
+                displayEN = lastRadioStationEN
+                displayZH = lastRadioStationZH
+            }
+        case .police:
+            displayZH = "警察对讲"
+        case .npc:
+            displayEN = lastRadioStationEN
+            displayZH = lastRadioStationZH
         }
-        // 引擎直接返回的英文电台名查译名表补中文（字幕库返回的已格式化，
-        // 含中文会被 StationNames 原样放行；music/npc 不翻译）。
-        if match.library == .radio, let raw = stationName {
-            stationName = StationNames.displayName(forRawName: raw)
-            lastRadioStationName = stationName
-        }
-        // 放歌锁音乐库：stationName 实为歌手名，头部保留最近电台名/台标。
-        if match.library == .music {
-            if title == nil { title = stationName }
-            // 无最近电台时头部留空显示「尚未识别到电台」，不用歌名冒充电台。
-            stationName = lastRadioStationName
-        }
-        // 警用库 tracks 无台名/标题，头部固定显示「警察对讲」。
-        if match.library == .police, stationName == nil {
-            stationName = "警察对讲"
-        }
+        if title == nil { title = info?.title }
+        let stationName: String? = {
+            switch (displayZH, displayEN) {
+            case let (zh?, en?) where zh != en: return "\(zh)（\(en)）"
+            case let (zh?, _): return zh
+            case let (_, en?): return en
+            default: return nil
+            }
+        }()
+        stationNameZH = displayZH
+        stationNameEN = displayEN
         self.stationName = stationName
         self.contentTitle = title
 
