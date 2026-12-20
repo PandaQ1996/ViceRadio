@@ -183,12 +183,14 @@ enum ResourcePackState: Equatable {
     /// 已暂停，可断点续传（resumeData 已持久化，杀进程不丢）。
     case paused(progress: Double)
     case extracting(progress: Double)
+    /// 外部导入复制中（大文件分块复制带进度，避免选完文件界面无反应）。
+    case importing(progress: Double)
     case ready
     case failed(message: String)
 
     var isBusy: Bool {
         switch self {
-        case .downloading, .extracting: return true
+        case .downloading, .extracting, .importing: return true
         default: return false
         }
     }
@@ -199,6 +201,7 @@ enum ResourcePackState: Equatable {
         case .downloading(let progress): return "下载中 \(Int(progress * 100))%"
         case .paused(let progress): return "已暂停 \(Int(progress * 100))%，可继续下载"
         case .extracting(let progress): return "解压中 \(Int(progress * 100))%"
+        case .importing(let progress): return "导入中 \(Int(progress * 100))%，请勿关闭 App"
         case .ready: return "已就绪"
         case .failed(let message): return "失败：\(message)"
         }
@@ -437,7 +440,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
         }
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 开始外部导入 文件=\(sourceURL.lastPathComponent)")
-        setState(.extracting(progress: 0), for: kind)
+        // 立即显示导入中（文件名可带空格/数字如 police_pack 2.zip，不做名称限制）。
+        setState(.importing(progress: 0), for: kind)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let fileManager = FileManager.default
@@ -447,15 +451,43 @@ final class ResourcePackManager: NSObject, ObservableObject {
             let stagingURL = AppPaths.resourcePacksDirectory
                 .appendingPathComponent("\(kind.directoryName).zip")
             do {
+                guard sourceURL.pathExtension.lowercased() == "zip" else {
+                    throw NSError(domain: "ViceRadio.Import", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "所选文件不是 zip 压缩包"])
+                }
                 try fileManager.createDirectory(
                     at: AppPaths.resourcePacksDirectory,
                     withIntermediateDirectories: true)
                 try? fileManager.removeItem(at: stagingURL)
-                try fileManager.copyItem(at: sourceURL, to: stagingURL)
-                let size = (try? stagingURL.resourceValues(
-                    forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                // 分块复制（8MB/块）带进度：copyItem 复制 2GB 全程无反馈，
+                // 界面看起来像没反应；分块写盘不占内存、不卡主线程。
+                let total = Int64((try? sourceURL.resourceValues(
+                    forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                guard total > 0 else {
+                    throw NSError(domain: "ViceRadio.Import", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "所选文件为空或无法读取大小"])
+                }
+                fileManager.createFile(atPath: stagingURL.path, contents: nil)
+                let reader = try FileHandle(forReadingFrom: sourceURL)
+                let writer = try FileHandle(forWritingTo: stagingURL)
+                var copied: Int64 = 0
+                var lastPublish = Date.distantPast
+                while true {
+                    let chunk = try autoreleasepool { try reader.read(upToCount: 8 << 20) }
+                    guard let chunk, !chunk.isEmpty else { break }
+                    try writer.write(contentsOf: chunk)
+                    copied += Int64(chunk.count)
+                    if Date().timeIntervalSince(lastPublish) > 0.25 {
+                        lastPublish = Date()
+                        self.setState(.importing(
+                            progress: min(1, Double(copied) / Double(total))), for: kind)
+                    }
+                }
+                try writer.synchronize()
+                try writer.close()
+                try reader.close()
                 DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 导入复制完成 \(size) 字节，开始校验")
+                    "\(kind.displayName) 导入复制完成 \(copied) 字节，开始校验")
             } catch {
                 DiagnosticLog.shared.logPack(
                     "\(kind.displayName) 导入复制失败：\(error.localizedDescription)")
