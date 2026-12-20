@@ -25,6 +25,9 @@ enum StationNames {
         let zh = chinese?.trimmingCharacters(in: .whitespacesAndNewlines)
         let enValue = (en?.isEmpty == false) ? en : nil
         let zhValue = (zh?.isEmpty == false) ? zh : nil
+        if let enValue, let official = lookup(enValue) {
+            return "\(official)（\(enValue)）"
+        }
         if let zhValue {
             // 已有中文名优先；带英文原名作辅助（相同则不重复）。
             if let enValue, enValue != zhValue {
@@ -55,6 +58,24 @@ enum StationNames {
         lookup(english.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// 中英拆分（V4 两行排版：中文一行、英文下一行居中）。
+    /// 译名表（游戏官方中文名）优先于资源包 station_zh——包内译名
+    /// 与游戏内显示不一致时以官方为准（如 Radio On-U=皆您电台）。
+    static func splitName(english: String?, chinese: String?) -> (zh: String?, en: String?) {
+        let en = english?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let enValue = (en?.isEmpty == false) ? en : nil
+        // 已含中文（Mock 演示名等）直接作中文行。
+        if let enValue, containsHan(enValue) {
+            return (enValue, nil)
+        }
+        if let enValue, let official = lookup(enValue) {
+            return (official, enValue)
+        }
+        let zh = chinese?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let zhValue = (zh?.isEmpty == false) ? zh : nil
+        return (zhValue, enValue)
+    }
+
     private static func lookup(_ english: String) -> String? {
         table[normalize(english)]
     }
@@ -72,7 +93,31 @@ enum StationNames {
     }
 
     private static let table: [String: String] = [
-        // MARK: 已有 station_zh（兜底，与资源包一致）
+        // MARK: 游戏官方中文名（2026-12-20 按游戏内显示逐个核对）
+        "afrobank fm": "非洲乐行 FM",
+        "back country radio": "乡村民谣电台",
+        "circoloco records radio": "Circoloco Records 电台",
+        "cocoteo fm": "高傲 FM",
+        "dirty south classics": "脏南经典",
+        "emotion 98.3": "情感 98.3",
+        "flash fm": "闪电电台",
+        "gloriana blues radio": "葛洛丽亚纳蓝调电台",
+        "honey fm": "大宝贝 FM",
+        "kaleidoscope fm": "万花筒 FM",
+        "leonida jazz radio": "雷奥奈达爵士电台",
+        "radio la ola": "热浪电台",
+        "radio on-u": "皆您电台",
+        "stockyard fm": "大围栏 FM",
+        "symphony fm": "交响乐 FM",
+        "the chamber 106.6": "步室 106.6",
+        "the vault radio": "藏金窟电台",
+        "v-rock": "V 摇滚",
+        "vice city fm": "罪恶城 FM",
+        "vice city rap radio": "VCRR",
+        "worldwide fm": "全球 FM",
+        "the wipe talk radio": "卸妆",
+        "wktt talk radio": "洞若观火",
+        // MARK: 节目/播客（与资源包 station_zh 一致，作兜底）
         "ask dr. nita": "妮塔医生问诊",
         "drunk kings": "国王饮酒游戏",
         "el otro lado": "彼岸",
@@ -83,38 +128,14 @@ enum StationNames {
         "she got assets": "婀娜多“资”",
         "the richard bastion show": "理查德·巴斯汀秀",
         "the safe trap": "安全陷阱",
-        "vice city true stories": "罪恶城真实故事",
-        // MARK: 本表补齐（station_zh 为空的 24 个）
-        "afrobank fm": "非洲节拍 FM",
-        "back country radio": "乡野电台",
-        "circoloco records radio": "Circoloco 唱片电台",
-        "cocoteo fm": "可可特奥 FM",
-        "dirty south classics": "南方嘻哈经典",
-        "emotion 98.3": "情感 98.3",
-        "flash fm": "闪电 FM",
-        "gloriana blues radio": "格洛里亚纳蓝调电台",
-        "honey fm": "蜂蜜 FM",
-        "kaleidoscope fm": "万花筒 FM",
-        "leonida jazz radio": "莱奥尼达爵士电台",
-        "radio la ola": "海浪电台",
-        "radio on-u": "On-U 电台",
-        "stockyard fm": "牛栏 FM",
-        "symphony fm": "交响 FM",
-        "the chamber 106.6": "密室 106.6",
         "the sniper of la perle": "拉佩尔狙击手",
-        "the vault radio": "金库电台",
-        "the wipe talk radio": "怀普谈话电台",
-        "v-rock": "V-摇滚",
-        "vice city fm": "罪恶城 FM",
-        "vice city rap radio": "罪恶城说唱电台",
-        "wktt talk radio": "WKTT 谈话电台",
-        "worldwide fm": "全球 FM",
+        "vice city true stories": "罪恶城真实故事",
         // 别名（游戏内短名/变体，真机反馈补齐）
-        "the wipe": "怀普谈话电台",
-        "wktt": "WKTT 谈话电台",
-        "vcrr": "罪恶城说唱电台",
-        "circoloco": "Circoloco 唱片电台",
-        "the chamber": "密室 106.6",
+        "the wipe": "卸妆",
+        "wktt": "洞若观火",
+        "vcrr": "VCRR",
+        "circoloco": "Circoloco Records 电台",
+        "the chamber": "步室 106.6",
         "emotion": "情感 98.3",
     ]
 }

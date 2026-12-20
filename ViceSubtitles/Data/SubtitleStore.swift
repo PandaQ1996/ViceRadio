@@ -32,6 +32,8 @@ struct ContentInfo: Equatable {
     /// 格式「中文名（English）」；music/npc 库保持 station_zh ?? station_en。
     let stationName: String?
     let stationNameEN: String?
+    /// tracks.station_zh 原值（官方译名表优先时作兜底，V4 两行排版用）。
+    var stationNameZH: String? = nil
     /// tracks.title。
     let title: String?
     /// tracks.category。
@@ -179,6 +181,7 @@ final class SubtitleStore {
                 trackID: nil,
                 stationName: nil,
                 stationNameEN: nil,
+                stationNameZH: nil,
                 title: nil,
                 category: nil,
                 durationSeconds: nullableDouble(statement, 1)
@@ -200,6 +203,7 @@ final class SubtitleStore {
                 ? StationNames.displayName(english: stationEN, chinese: stationZH)
                 : stationZH ?? stationEN,
             stationNameEN: stationEN,
+            stationNameZH: stationZH,
             title: nonEmpty(columnText(statement, 2)),
             category: nonEmpty(columnText(statement, 6)),
             durationSeconds: nullableDouble(statement, 3)
@@ -241,6 +245,91 @@ final class SubtitleStore {
 
     func contentID(forTrackN trackN: Int) -> String {
         "\(library.rawValue):\(trackN)"
+    }
+
+    // MARK: - 歌曲 -> 电台映射（V4）
+
+    /// slug -> 候选电台英文名（按 DJ 介绍片段数降序），懒构建后缓存。
+    private var cachedSongStations: [String: [String]]?
+
+    /// 歌曲所属电台候选（仅 radio 库有数据）。
+    ///
+    /// 原理：music 库 tracks 无电台信息，但 radio 库 speech 类
+    /// （DJ 介绍歌曲的串场片段）标题格式为「电台名 · 歌名slug · hash」，
+    /// 如 "Back Country Radio · stop_the_world_and_let_me_off · xxxxxxxx"。
+    /// 以歌名 slug 关联两库即可知道每首歌在哪个电台播。
+    /// 实测 base_packs：614/794 个歌名 slug 可映射，仅 4 首跨两台
+    /// （baby/candy/forever_more/dance_with_me，调用方结合上一电台消歧）；
+    /// 其余 180 首包内无 DJ 介绍片段，映射不到时调用方保留上一电台。
+    func stations(forSongTitle title: String) -> [String] {
+        guard library == .radio else { return [] }
+        let slug = Self.songSlug(title)
+        guard !slug.isEmpty else { return [] }
+        return songStationMap()[slug] ?? []
+    }
+
+    /// 歌名 slug 化：去音标、小写、撇号删除、非字母数字转下划线。
+    /// music 标题格式「歌名 — 歌手」，只取歌名部分。
+    static func songSlug(_ title: String) -> String {
+        var song = title
+        if let range = song.range(of: " — ", options: .backwards) {
+            song = String(song[..<range.lowerBound])
+        }
+        let folded = song.folding(
+            options: [.diacriticInsensitive, .caseInsensitive],
+            locale: Locale(identifier: "en_US"))
+        var slug = ""
+        var lastWasUnderscore = true
+        for scalar in folded.unicodeScalars {
+            if scalar == "'" || scalar == "\u{2019}" {
+                continue
+            }
+            if CharacterSet.alphanumerics.contains(scalar) {
+                slug.unicodeScalars.append(scalar)
+                lastWasUnderscore = false
+            } else if !lastWasUnderscore {
+                slug.append("_")
+                lastWasUnderscore = true
+            }
+        }
+        return slug.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    }
+
+    private func songStationMap() -> [String: [String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedSongStations { return cachedSongStations }
+        var counts: [String: [String: Int]] = [:]
+        if let db {
+            var statement: OpaquePointer?
+            let sql = """
+                SELECT title, station_en FROM tracks
+                WHERE category = 'speech' AND station_en != '';
+                """
+            if sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+               let statement {
+                defer { sqlite3_finalize(statement) }
+                while sqlite3_step(statement) == SQLITE_ROW {
+                    guard let title = columnText(statement, 0),
+                          let station = nonEmpty(columnText(statement, 1)) else {
+                        continue
+                    }
+                    // 「电台名 · slug · hash」取中间段；intro/speech/outro
+                    // 等通用串场 slug 不是歌名，跳过避免误映射。
+                    let parts = title.components(separatedBy: " · ")
+                    guard parts.count == 3 else { continue }
+                    let slug = parts[1]
+                    guard !["intro", "speech", "outro", "to_ads", "to_news"]
+                        .contains(slug) else { continue }
+                    counts[slug, default: [:]][station, default: 0] += 1
+                }
+            }
+        }
+        let map = counts.mapValues { stations in
+            stations.sorted { $0.value > $1.value }.map(\.key)
+        }
+        cachedSongStations = map
+        return map
     }
 
     // MARK: - 内部
