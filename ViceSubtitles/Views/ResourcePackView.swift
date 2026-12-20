@@ -20,7 +20,7 @@ struct ResourcePackView: View {
                     .disabled(!resourcePackManager.policePackEnabled)
                     .opacity(resourcePackManager.policePackEnabled ? 1.0 : 0.5)
             } header: {
-                Text("警用对讲库（二期）")
+                Text("警用对讲库")
             } footer: {
                 Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。")
             }

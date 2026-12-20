@@ -86,7 +86,7 @@ struct SettingsView: View {
                             .foregroundColor(.secondary)
                     }
                 }
-                Toggle("警用对讲库（二期）", isOn: $resourcePackManager.policePackEnabled)
+                Toggle("警用对讲库", isOn: $resourcePackManager.policePackEnabled)
                 Text("警用库默认关闭；开启后可在资源包管理中单独下载。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
