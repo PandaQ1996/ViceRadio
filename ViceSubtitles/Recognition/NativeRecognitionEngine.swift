@@ -104,12 +104,14 @@ final class NativeRecognitionEngine: RecognitionEngine {
             inputSampleRate: Self.inputSampleRate,
             channels: Self.inputChannels
         )
-        // 上游固定值：minVotes=9、margin=1.55、coast=12s；
-        // silenceDb=-70、micGain=2.5 为上游默认，iOS 麦通路需真机标定。
+        // V4 提高锁定门槛：上游 minVotes=9/margin=1.55 会把资源包里
+        // 没有的歌硬锁到同名/相近歌（如 BABY、Dance With Me 误认）。
+        // minVotes=14、margin=1.8，低置信宁可未识别不硬认；
+        // coast=12s、silenceDb=-70、micGain=2.5 沿用上游默认。
         session.configure(
             withSilenceDb: -70,
-            minVotes: 9,
-            margin: 1.55,
+            minVotes: 14,
+            margin: 1.8,
             micGain: 2.5,
             broadcastCoastSeconds: 12.0
         )
