@@ -183,14 +183,12 @@ enum ResourcePackState: Equatable {
     /// 已暂停，可断点续传（resumeData 已持久化，杀进程不丢）。
     case paused(progress: Double)
     case extracting(progress: Double)
-    /// 外部导入复制中（大文件分块复制带进度，避免选完文件界面无反应）。
-    case importing(progress: Double)
     case ready
     case failed(message: String)
 
     var isBusy: Bool {
         switch self {
-        case .downloading, .extracting, .importing: return true
+        case .downloading, .extracting: return true
         default: return false
         }
     }
@@ -201,14 +199,13 @@ enum ResourcePackState: Equatable {
         case .downloading(let progress): return "下载中 \(Int(progress * 100))%"
         case .paused(let progress): return "已暂停 \(Int(progress * 100))%，可继续下载"
         case .extracting(let progress): return "解压中 \(Int(progress * 100))%"
-        case .importing(let progress): return "导入中 \(Int(progress * 100))%，请勿关闭 App"
         case .ready: return "已就绪"
         case .failed(let message): return "失败：\(message)"
         }
     }
 }
 
-/// 资源包管理：首次启动下载 base_packs.zip -> 解压 -> 导入完成；
+/// 资源包管理：首次启动下载 base_packs.zip -> 解压 -> 就绪；
 /// 警用库为可选开关（二期，默认关），开启后才允许下载。
 ///
 /// 下载用 URLSessionDownloadTask 带进度回调；解压用 ZipExtractor
@@ -292,7 +289,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 立即创建后台 session 并重连锁屏/杀进程期间未完成的任务，
         // 恢复进度显示；完成事件也会经 delegate 交付。
         reconnectBackgroundTasks()
-        // 上次下载/导入已完成但解压中途被杀：暂存 zip 完整则续解压。
+        // 上次下载已完成但解压中途被杀：暂存 zip 完整则续解压。
         resumePendingExtraction()
     }
 
@@ -336,7 +333,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         }
     }
 
-    /// 基础包是否已导入（字幕库文件存在即视为就绪）。
+    /// 基础包是否已就绪（字幕库文件存在即视为就绪）。
     var isBasePackReady: Bool {
         basePackState == .ready
     }
@@ -437,7 +434,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
     }
 
     func cancelDownload(_ kind: ResourcePackKind) {
-        DiagnosticLog.shared.logPack("\(kind.displayName) 取消下载/导入，断点已清除")
+        DiagnosticLog.shared.logPack("\(kind.displayName) 取消下载，断点已清除")
         activeTasks[kind]?.cancel()
         activeTasks[kind] = nil
         try? FileManager.default.removeItem(at: resumeDataURL(for: kind))
@@ -487,94 +484,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
         task.taskDescription.flatMap { ResourcePackKind(rawValue: $0) }
     }
 
-    /// 外部导入（V5）：用户在文件选择器选已下载好的 zip，
-    /// 复制到暂存位置后走与下载相同的校验+解压流程。
-    /// 适合大包用电脑/浏览器/代理工具先下好再导入，避免 App 内下载中断。
-    func importPack(_ kind: ResourcePackKind, from sourceURL: URL) {
-        // 入口先记日志：任何 guard 拦截都不能静默（选文件无反应排查靠它）。
-        DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 导入入口 文件=\(sourceURL.lastPathComponent) 当前状态=\(state(for: kind).statusText)")
-        switch state(for: kind) {
-        case .importing, .extracting:
-            DiagnosticLog.shared.logPack("\(kind.displayName) 已在导入/解压，忽略本次选择")
-            return
-        case .downloading, .paused:
-            // 后台下载重连可能在选文件期间把状态改成下载中：
-            // 导入优先，取消下载再导入，不能静默吞掉用户选择。
-            DiagnosticLog.shared.logPack("\(kind.displayName) 导入优先，取消进行中的下载")
-            cancelDownload(kind)
-        default:
-            break
-        }
-        if kind == .police, !policePackEnabled {
-            DiagnosticLog.shared.logPack("\(kind.displayName) 导入被拦截：警用库开关未开")
-            setState(.failed(message: "请先开启警用库开关。"), for: kind)
-            return
-        }
-        DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 开始外部导入 文件=\(sourceURL.lastPathComponent)")
-        // 立即显示导入中（文件名可带空格/数字如 police_pack 2.zip，不做名称限制）。
-        setState(.importing(progress: 0), for: kind)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let fileManager = FileManager.default
-            // 文件选择器给的是安全作用域 URL，访问期间须 start/stop。
-            let scoped = sourceURL.startAccessingSecurityScopedResource()
-            defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
-            let stagingURL = AppPaths.resourcePacksDirectory
-                .appendingPathComponent("\(kind.directoryName).zip")
-            do {
-                guard sourceURL.pathExtension.lowercased() == "zip" else {
-                    throw NSError(domain: "ViceRadio.Import", code: 1, userInfo: [
-                        NSLocalizedDescriptionKey: "所选文件不是 zip 压缩包"])
-                }
-                try fileManager.createDirectory(
-                    at: AppPaths.resourcePacksDirectory,
-                    withIntermediateDirectories: true)
-                try? fileManager.removeItem(at: stagingURL)
-                // 分块复制（8MB/块）带进度：copyItem 复制 2GB 全程无反馈，
-                // 界面看起来像没反应；分块写盘不占内存、不卡主线程。
-                let total = Int64((try? sourceURL.resourceValues(
-                    forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-                guard total > 0 else {
-                    throw NSError(domain: "ViceRadio.Import", code: 2, userInfo: [
-                        NSLocalizedDescriptionKey: "所选文件为空或无法读取大小"])
-                }
-                fileManager.createFile(atPath: stagingURL.path, contents: nil)
-                let reader = try FileHandle(forReadingFrom: sourceURL)
-                let writer = try FileHandle(forWritingTo: stagingURL)
-                var copied: Int64 = 0
-                var lastPublish = Date.distantPast
-                while true {
-                    let chunk = try autoreleasepool { try reader.read(upToCount: 8 << 20) }
-                    guard let chunk, !chunk.isEmpty else { break }
-                    try writer.write(contentsOf: chunk)
-                    copied += Int64(chunk.count)
-                    if Date().timeIntervalSince(lastPublish) > 0.25 {
-                        lastPublish = Date()
-                        self.setState(.importing(
-                            progress: min(1, Double(copied) / Double(total))), for: kind)
-                    }
-                }
-                try writer.synchronize()
-                try writer.close()
-                try reader.close()
-                DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 导入复制完成 \(copied) 字节，开始校验")
-            } catch {
-                DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 导入复制失败：\(error.localizedDescription)")
-                self.setState(
-                    .failed(message: "导入失败，无法读取所选文件：\(error.localizedDescription)"),
-                    for: kind)
-                return
-            }
-            self.extractAndVerify(kind: kind, stagingURL: stagingURL, source: "外部导入")
-        }
-    }
-
     /// 下载完成：先把临时文件挪到稳定位置（回调返回后系统会删临时文件），
-    /// 再在后台队列校验+解压导入。
+    /// 再在后台队列校验+解压。
     private func importDownloadedPack(kind: ResourcePackKind, temporaryURL: URL) {
         let fileManager = FileManager.default
         let stagingURL = AppPaths.resourcePacksDirectory
@@ -593,7 +504,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             return
         }
         // 完整性：字节数与上游公布值不符 = 下载不完整/被代理截断，
-        // 明确提示重下或外部导入，不进解压（此前只报 zip 损坏看不懂）。
+        // 明确提示重新下载，不进解压（此前只报 zip 损坏看不懂）。
         let size = (try? stagingURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         let expected = ResourcePackConfig.expectedBytes(for: kind)
         DiagnosticLog.shared.logPack(
@@ -603,7 +514,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 下载不完整：\(size)/\(expected) 字节，已丢弃")
             setState(.failed(message:
-                "下载不完整（\(size)/\(expected) 字节），文件已损坏。请重新下载，或在电脑上下载后用「导入」。"),
+                "下载不完整（\(size)/\(expected) 字节），文件已损坏，请重新下载。"),
                 for: kind)
             return
         }
@@ -617,7 +528,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     /// 校验 zip 完整性 -> 解压到临时目录 -> 内容校验 -> 替换正式目录。
     /// 任一步失败都保留旧包（此前先清旧目录，损坏包会毁掉可用旧包），
-    /// 损坏时给明确提示：可重新下载或外部导入。
+    /// 损坏时给明确提示：重新下载。
     private func extractAndVerify(kind: ResourcePackKind, stagingURL: URL, source: String) {
         let fileManager = FileManager.default
         let destination = AppPaths.packDirectory(for: kind)
@@ -673,10 +584,10 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 "\(kind.displayName) 校验/解压失败（\(source)）：\(detail)")
             if let zipError = error as? ZipExtractorError,
                case .corruptedArchive = zipError {
-                // 损坏包留着没用，删暂存 zip；提示重下或外部导入。
+                // 损坏包留着没用，删暂存 zip；提示重新下载。
                 try? fileManager.removeItem(at: stagingURL)
                 setState(.failed(message:
-                    "\(detail)。文件已损坏，请重新下载，或在电脑上下载后用「导入」。"),
+                    "\(detail)。文件已损坏，请重新下载。"),
                     for: kind)
             } else {
                 setState(.failed(message: detail), for: kind)
@@ -738,7 +649,7 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 下载失败：HTTP \(http.statusCode)")
             setState(.failed(message:
-                "下载失败（HTTP \(http.statusCode)），请重试或用「导入」。"), for: kind)
+                "下载失败（HTTP \(http.statusCode)），请重试。"), for: kind)
             return
         }
         importDownloadedPack(kind: kind, temporaryURL: location)
@@ -780,7 +691,7 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
             "\(kind.displayName) 下载失败 \(Int(progress * 100))%："
             + "\(error.localizedDescription)（code \(nsError.code)），无断点数据")
         setState(.failed(message:
-            "下载失败：\(error.localizedDescription)。可重试，或在电脑上下载后用「导入」。"),
+            "下载失败：\(error.localizedDescription)。可重试，断点续传不重下已完成部分。"),
             for: kind)
     }
 }
