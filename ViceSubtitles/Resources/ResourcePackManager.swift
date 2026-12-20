@@ -127,7 +127,7 @@ enum ResourcePackKind: String, CaseIterable {
         case .base:
             return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。下载约 141 MiB，解压约 203 MB。"
         case .police:
-            return "警察对讲指纹与字幕（二期功能），体积较大（约 1.9 GiB），按需下载。"
+            return "警察对讲指纹与字幕，下载约 1.87 GiB，解压约 2.1 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
         }
     }
 }
@@ -148,14 +148,16 @@ enum ResourcePackConfig {
     static let basePackURL = URL(
         string: "https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/base_packs.zip"
     )!
-    /// 警用包二期：上游同 tag 有 police_pack.zip（1.87 GiB），
-    /// 一期不启用下载，占位地址保留、isConfigured(for: .police) 为 false。
-    static let policePackURL = URL(string: "https://example.com/vicesubtitles/police_pack.zip")!
+    /// 警用包：上游同 tag police_pack.zip（1.87 GiB，2,011,477,971 B，
+    /// 2026-12-20 HEAD 验证直链存在）。默认关，开启开关后才可下载。
+    static let policePackURL = URL(
+        string: "https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/police_pack.zip"
+    )!
 
     static func isConfigured(for kind: ResourcePackKind) -> Bool {
         switch kind {
         case .base: return isConfigured
-        case .police: return false
+        case .police: return true
         }
     }
 
@@ -255,7 +257,19 @@ final class ResourcePackManager: NSObject, ObservableObject {
             return
         }
         guard ResourcePackConfig.isConfigured(for: kind) else {
-            setState(.failed(message: "该资源包下载尚未启用（二期功能）。"), for: kind)
+            setState(.failed(message: "该资源包下载地址尚未配置。"), for: kind)
+            return
+        }
+        // 空间预检：下载 zip + 解压后文件同时在盘，警用包需约 4.5 GB。
+        let requiredBytes: Int64 = kind == .police ? 4_500_000_000 : 500_000_000
+        if let available = try? AppPaths.documentsDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
+            let needGB = Double(requiredBytes) / 1_000_000_000
+            let haveGB = Double(available) / 1_000_000_000
+            setState(.failed(message: String(
+                format: "存储空间不足：需预留约 %.1f GB，当前可用约 %.1f GB。", needGB, haveGB
+            )), for: kind)
             return
         }
         let task = session.downloadTask(with: ResourcePackConfig.url(for: kind))
@@ -341,6 +355,25 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 try? fileManager.removeItem(at: stagingURL)
                 // 解压后校验：基础包须三库齐全（递归定位，层级容错），
                 // 缺库明确报错而不是假装就绪（zip 层级/内容与预期不符时）。
+                if kind == .police {
+                    // 警用包校验：police 库定位 + DCT 模板齐全才算就绪。
+                    let located = AppPaths.locatePacks(
+                        in: AppPaths.packDirectory(for: .police))[.police]
+                    let fm = FileManager.default
+                    let hasTemplates = located.map {
+                        fm.fileExists(atPath: $0.directory
+                            .appendingPathComponent("dct.entries.bin").path)
+                        && fm.fileExists(atPath: $0.directory
+                            .appendingPathComponent("dct.packets.bin").path)
+                    } ?? false
+                    guard located != nil, hasTemplates else {
+                        self.setState(
+                            .failed(message: "警用包解压后缺失 police 库或 dct 模板文件，包内容可能与预期不符。"),
+                            for: kind
+                        )
+                        return
+                    }
+                }
                 if kind == .base {
                     let missing = AppPaths.missingBaseLibraries
                     guard missing.isEmpty else {
