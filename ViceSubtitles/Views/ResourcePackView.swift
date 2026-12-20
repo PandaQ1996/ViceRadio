@@ -7,6 +7,9 @@ struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
     /// 正在为哪个包选文件导入（V5 外部导入）。
     @State private var importingKind: ResourcePackKind?
+    /// 选择器呈现与 importingKind 分开：绑定 set(false) 若先于回调执行会清空 kind，
+    /// 导致选完文件回调 guard 失败、界面毫无反应（police_pack 2.zip 实测 bug）。
+    @State private var showingImporter = false
     /// 刚复制直链的包（按钮短暂显示「已复制」）。
     @State private var copiedKind: ResourcePackKind?
 
@@ -80,10 +83,8 @@ struct ResourcePackView: View {
             resourcePackManager.refreshStatesFromDisk()
         }
         .fileImporter(
-            isPresented: Binding(
-                get: { importingKind != nil },
-                set: { if !$0 { importingKind = nil } }),
-            allowedContentTypes: [.zip],
+            isPresented: $showingImporter,
+            allowedContentTypes: [.zip, .archive],
             allowsMultipleSelection: false
         ) { result in
             defer { importingKind = nil }
@@ -130,7 +131,7 @@ struct ResourcePackView: View {
             }
 
             switch state {
-            case .downloading(let progress), .extracting(let progress),
+            case .downloading(let progress), .extracting(let progress), .importing(let progress),
                  .paused(let progress):
                 ProgressView(value: progress, total: 1.0)
                     .tint(VicePalette.neonPink)
@@ -169,6 +170,7 @@ struct ResourcePackView: View {
                 .buttonStyle(.borderedProminent)
                 Button("导入") {
                     importingKind = kind
+                    showingImporter = true
                 }
                 .buttonStyle(.bordered)
             }
@@ -194,6 +196,9 @@ struct ResourcePackView: View {
                 }
                 .buttonStyle(.bordered)
             }
+        case .importing:
+            HStack(spacing: 6) { ProgressView(); Text("导入中") }
+                .font(.subheadline).foregroundColor(.secondary)
         case .extracting:
             Button("取消", role: .destructive) {
                 resourcePackManager.cancelDownload(kind)
@@ -206,6 +211,7 @@ struct ResourcePackView: View {
                 }
                 Button("导入替换") {
                     importingKind = kind
+                    showingImporter = true
                 }
                 Button("删除", role: .destructive) {
                     resourcePackManager.deletePack(kind)
@@ -222,6 +228,7 @@ struct ResourcePackView: View {
                 .buttonStyle(.borderedProminent)
                 Button("导入") {
                     importingKind = kind
+                    showingImporter = true
                 }
                 .buttonStyle(.bordered)
             }
@@ -260,7 +267,7 @@ struct ResourcePackView: View {
         switch state {
         case .ready: return .green
         case .failed: return .red
-        case .downloading, .extracting: return .accentColor
+        case .downloading, .extracting, .importing: return .accentColor
         case .paused: return .orange
         case .notDownloaded: return .secondary
         }
