@@ -138,19 +138,15 @@ final class NativeRecognitionEngine: RecognitionEngine {
                 let policeStore = try SubtitleStore(
                     databaseURL: policeFiles.subtitleDatabaseURL, library: .police)
                 let durations = policeStore.loadTrackDurations()
-                let attached = try session.attachPolicePack(
+                try session.attachPolicePack(
                     withFpIndexPath: policeFiles.fingerprintIndexURL.path,
                     packDirectory: policeFiles.directory.path,
                     durations: durations.map { NSNumber(value: $0) },
                     policeLibIndex: Self.libraryOrder.count
                 )
-                if attached {
-                    session.setPoliceEnabled(true)
-                    stores[.police] = policeStore
-                    activeLibraryOrder = Self.libraryOrder + [.police]
-                } else {
-                    lastWarning = "警用包挂载失败（已降级为无警用识别）。"
-                }
+                session.setPoliceEnabled(true)
+                stores[.police] = policeStore
+                activeLibraryOrder = Self.libraryOrder + [.police]
             } catch {
                 lastWarning = "警用包挂载失败（已降级为无警用识别）：\(error.localizedDescription)"
             }
