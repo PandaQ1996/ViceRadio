@@ -49,12 +49,12 @@ targets:
     info:
       path: ViceSubtitles/Info.plist
       properties:
-        CFBundleDisplayName: ViceSubtitles
+        CFBundleDisplayName: Vice Radio
         CFBundleName: ViceSubtitles
-        CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "0.4.0"
+        CFBundleVersion: "4"
         # 麦克风用途说明（中文，系统权限弹窗展示）
-        NSMicrophoneUsageDescription: ViceSubtitles 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
+        NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # 后台音频：切到后台/锁屏时继续采集麦克风识别
         UIBackgroundModes:
           - audio
