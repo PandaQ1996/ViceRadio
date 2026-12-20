@@ -37,7 +37,7 @@ final class NativeRecognitionEngine: RecognitionEngine {
     private static let inputSampleRate = 22050
     private static let inputChannels = 1
     /// step 节拍：极限高敏 420ms（上游节拍，落在 250-500ms 区间）。
-    private static let stepInterval: TimeInterval = 0.42
+    private static let stepInterval: TimeInterval = 0.25
 
     private var indices: [VSFingerprintIndex] = []
     private var session: VSEngineSession?
@@ -222,7 +222,8 @@ final class NativeRecognitionEngine: RecognitionEngine {
             contentID: "\(library.rawValue):\(trackN)",
             library: library,
             trackN: trackN,
-            offsetSeconds: snapshot.posSec,
+            // 延迟补偿：真机实测字幕约滞后 0.2s（2m 距离），位置前移 0.15s 抵消采集+步进延迟。
+            offsetSeconds: snapshot.posSec + 0.15,
             confidence: snapshot.confidence,
             votes: Int(snapshot.votes)
         ))
