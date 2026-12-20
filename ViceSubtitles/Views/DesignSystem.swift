@@ -93,6 +93,10 @@ struct StationTheme {
         ("vice city fm", "vice-city-fm"), ("wktt", "wktt"),
         ("hit the bricks", "wktt"), ("richard bastion", "wktt"),
         ("dr. nita", "the-wipe"), ("el otro lado", "the-wipe"), ("she got assets", "the-wipe"),
+        ("drunk kings", "drunk-kings"), ("final act", "final-act"),
+        ("fuck, marry, murder", "fuck-marry-murder"), ("liquid city", "liquid-city"),
+        ("safe trap", "the-safe-trap"), ("sniper of la perle", "the-sniper-of-la-perle"),
+        ("vault radio", "the-vault-radio"), ("vice city true stories", "vice-city-true-stories"),
         ("worldwide", "worldwide-fm"),
     ]
 
