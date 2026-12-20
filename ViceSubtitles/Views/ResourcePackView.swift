@@ -1,0 +1,167 @@
+import SwiftUI
+
+/// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
+struct ResourcePackView: View {
+    @EnvironmentObject private var resourcePackManager: ResourcePackManager
+
+    var body: some View {
+        Form {
+            Section {
+                packRow(kind: .base)
+            } header: {
+                Text("基础资源包")
+            } footer: {
+                Text(ResourcePackKind.base.detailText)
+            }
+
+            Section {
+                Toggle("启用警用对讲库", isOn: $resourcePackManager.policePackEnabled)
+                packRow(kind: .police)
+                    .disabled(!resourcePackManager.policePackEnabled)
+                    .opacity(resourcePackManager.policePackEnabled ? 1.0 : 0.5)
+            } header: {
+                Text("警用对讲库（二期）")
+            } footer: {
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。")
+            }
+
+            Section("存储") {
+                LabeledContent(
+                    "基础包占用",
+                    value: Self.formatBytes(resourcePackManager.diskUsageBytes(for: .base))
+                )
+                LabeledContent(
+                    "警用库占用",
+                    value: Self.formatBytes(resourcePackManager.diskUsageBytes(for: .police))
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("解压目录")
+                    Text(AppPaths.resourcePacksDirectory.path)
+                        .font(.footnote.monospaced())
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+
+            if !ResourcePackConfig.isConfigured {
+                Section {
+                    Label(
+                        "下载地址尚未配置：ResourcePackConfig 中为占位 URL，待资源包托管地址确定后填入并开启。",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.footnote)
+                    .foregroundColor(.orange)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(ViceBackground())
+        .tint(VicePalette.neonPink)
+        .navigationTitle("资源包管理")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            resourcePackManager.refreshStatesFromDisk()
+        }
+    }
+
+    @ViewBuilder
+    private func packRow(kind: ResourcePackKind) -> some View {
+        let state = resourcePackManager.state(for: kind)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(kind == .base
+                              ? AnyShapeStyle(VicePalette.brandGradient)
+                              : AnyShapeStyle(LinearGradient(
+                                    colors: [VicePalette.bayCyan, VicePalette.nightPurple],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing)))
+                    Image(systemName: kind == .base ? "radio.fill" : "shield.lefthalf.filled")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+                .frame(width: 52, height: 52)
+                .shadow(color: VicePalette.neonPink.opacity(0.25), radius: 8, y: 3)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(kind.displayName)
+                        .font(.headline)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(stateColor(state))
+                            .frame(width: 8, height: 8)
+                        Text(state.statusText)
+                            .font(.subheadline)
+                            .foregroundColor(stateColor(state))
+                    }
+                }
+                Spacer()
+                packActionButton(kind: kind, state: state)
+            }
+
+            switch state {
+            case .downloading(let progress), .extracting(let progress):
+                ProgressView(value: progress, total: 1.0)
+                    .tint(VicePalette.neonPink)
+            default:
+                EmptyView()
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func packActionButton(kind: ResourcePackKind, state: ResourcePackState) -> some View {
+        switch state {
+        case .notDownloaded:
+            Button("下载") {
+                resourcePackManager.download(kind)
+            }
+            .buttonStyle(.borderedProminent)
+        case .downloading, .extracting:
+            Button("取消", role: .destructive) {
+                resourcePackManager.cancelDownload(kind)
+            }
+            .buttonStyle(.bordered)
+        case .ready:
+            Menu {
+                Button("重新下载") {
+                    resourcePackManager.download(kind)
+                }
+                Button("删除", role: .destructive) {
+                    resourcePackManager.deletePack(kind)
+                }
+            } label: {
+                Label("已导入", systemImage: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+            }
+        case .failed:
+            Button("重试") {
+                resourcePackManager.download(kind)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func stateColor(_ state: ResourcePackState) -> Color {
+        switch state {
+        case .ready: return .green
+        case .failed: return .red
+        case .downloading, .extracting: return .accentColor
+        case .notDownloaded: return .secondary
+        }
+    }
+
+    private static func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+struct ResourcePackView_Previews: PreviewProvider {
+    static var previews: some View {
+        NavigationStack {
+            ResourcePackView()
+                .environmentObject(ResourcePackManager())
+        }
+    }
+}

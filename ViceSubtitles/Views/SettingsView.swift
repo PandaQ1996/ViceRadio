@@ -1,0 +1,132 @@
+import SwiftUI
+
+/// 设置页：字号、深浅色、字幕语言模式、主题色、引擎选择、资源包入口。
+struct SettingsView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var viewModel: SubtitleViewModel
+    @EnvironmentObject private var resourcePackManager: ResourcePackManager
+
+    var body: some View {
+        Form {
+            Section("字幕显示") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("字号")
+                        Spacer()
+                        Text("\(Int(settings.fontSize))")
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
+                    // 实时预览（与主界面字幕卡同款层级：英文白、中文主题色）
+                    VStack(alignment: .leading, spacing: 4) {
+                        if settings.languageMode != .chineseOnly {
+                            Text("Welcome back to Vice City.")
+                                .font(.system(size: settings.fontSize, weight: .semibold, design: .rounded))
+                                .lineSpacing(settings.fontSize * 0.16)
+                        }
+                        if settings.languageMode != .englishOnly {
+                            Text("欢迎回到罪恶都市。")
+                                .font(.system(size: settings.fontSize * 1.04, weight: .bold))
+                                .foregroundColor(settings.accentTheme.color)
+                                .lineSpacing(settings.fontSize * 0.20)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .viceCard(cornerRadius: 16, highlighted: true,
+                              highlightColors: [settings.accentTheme.color, VicePalette.bayCyan])
+                    .padding(.vertical, 4)
+                }
+
+                Picker("深浅色", selection: $settings.appearance) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Picker("字幕语言", selection: $settings.languageMode) {
+                    ForEach(SubtitleLanguageMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Picker("主题色", selection: $settings.accentTheme) {
+                    ForEach(AccentTheme.allCases) { theme in
+                        HStack {
+                            Circle()
+                                .fill(theme.color)
+                                .frame(width: 16, height: 16)
+                            Text(theme.displayName)
+                        }
+                        .tag(theme)
+                    }
+                }
+            }
+
+            Section("识别引擎") {
+                Picker("引擎", selection: $viewModel.engineKind) {
+                    ForEach(EngineKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                Text("C++ 指纹引擎移植自开源安卓项目 cuicui-V5/gtavi-radio-zh-android，需先在「资源包」页下载基础资源包；Mock 引擎仅演示界面。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("资源包") {
+                NavigationLink {
+                    ResourcePackView()
+                } label: {
+                    HStack {
+                        Label("资源包管理", systemImage: "shippingbox")
+                        Spacer()
+                        Text(resourcePackManager.basePackState.statusText)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Toggle("警用对讲库（二期）", isOn: $resourcePackManager.policePackEnabled)
+                Text("警用库默认关闭；开启后可在资源包管理中单独下载。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("诊断") {
+                NavigationLink {
+                    DiagnosticsView(log: viewModel.diagnosticLog)
+                } label: {
+                    Label("诊断与日志导出", systemImage: "waveform.path.ecg")
+                }
+                Text("实时查看麦克风电平与匹配分数；识别不准时导出诊断日志发给开发者调参。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("关于") {
+                LabeledContent("版本", value: "0.1.0（骨架）")
+                LabeledContent("系统要求", value: "iPadOS 16.0+")
+                LabeledContent("安装方式", value: "未签名 IPA + TrollStore")
+                Text("麦克风音频仅在本机用于识别，不上传。识别核心将移植开源项目 cuicui-V5/gtavi-radio-zh-android 的 C++ 指纹引擎。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(ViceBackground())
+        .tint(settings.accentTheme.color)
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct SettingsView_Previews: PreviewProvider {
+    static var previews: some View {
+        NavigationStack {
+            SettingsView()
+                .environmentObject(AppSettings())
+                .environmentObject(SubtitleViewModel())
+                .environmentObject(ResourcePackManager())
+        }
+    }
+}
