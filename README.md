@@ -31,3 +31,10 @@
 ## 版权与声明
 
 Vice Radio 与 Rockstar Games、Take-Two Interactive 无隶属关系，未获官方认可或赞助。Grand Theft Auto VI 及相关商标、游戏内容、电台标志、音乐与歌词归各自权利人所有。译文许可见上游项目声明（CC BY-SA 4.0 适用于贡献者原创译文）。
+
+## 下一步计划
+
+- **V5**：支持 iPhone；加入应用内反馈入口，诊断日志可通过邮件发送，附带设备型号、系统版本与问题描述，便于收集修复
+- 稳定后发布 Release 并开源
+- 每周迭代一版，持续修复与优化
+- App Store 上架 / TestFlight 暂无计划，审核门槛较高，后续再评估
