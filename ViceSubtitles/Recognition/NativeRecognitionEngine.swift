@@ -30,8 +30,11 @@ final class NativeRecognitionEngine: RecognitionEngine {
 
     private(set) var isReady = false
 
-    /// 库顺序固定 radio/music/npc：snapshot.libIndex 按此映射回 LibraryKind。
+    /// 基础库顺序固定 radio/music/npc；警用库启用时逻辑下标为 3
+    /// （上游 police 不进 session indices，单独 attach，libIndex 回报 3）。
     private static let libraryOrder: [LibraryKind] = [.radio, .music, .npc]
+    /// 本次 prepare 实际启用的库序列（含 police 时末尾追加），libIndex 按此映射。
+    private var activeLibraryOrder: [LibraryKind] = [.radio, .music, .npc]
     /// 采集格式（与 AudioCapture.targetSampleRate 对齐）：22050 单声道，
     /// 引擎内部重采样到 11025 Hz 做指纹匹配。
     private static let inputSampleRate = 22050
@@ -124,6 +127,37 @@ final class NativeRecognitionEngine: RecognitionEngine {
             lastWarning = "npc 包内未找到 conversations.bin，NPC 对话上下文未启用（不影响基础识别）。"
         }
 
+        // 警用对讲（二期）：开关开启且包已下载才 attach；失败降级不影响基础识别。
+        activeLibraryOrder = Self.libraryOrder
+        let policeEnabled = UserDefaults.standard.bool(
+            forKey: "resourcePacks.policeEnabled")
+        if policeEnabled,
+           let policeFiles = AppPaths.locatePacks(
+               in: AppPaths.packDirectory(for: .police))[.police] {
+            do {
+                let policeStore = try SubtitleStore(
+                    databaseURL: policeFiles.subtitleDatabaseURL, library: .police)
+                let durations = policeStore.loadTrackDurations()
+                let attached = try session.attachPolicePack(
+                    withFpIndexPath: policeFiles.fingerprintIndexURL.path,
+                    packDirectory: policeFiles.directory.path,
+                    durations: durations.map { NSNumber(value: $0) },
+                    policeLibIndex: Self.libraryOrder.count
+                )
+                if attached {
+                    session.setPoliceEnabled(true)
+                    stores[.police] = policeStore
+                    activeLibraryOrder = Self.libraryOrder + [.police]
+                } else {
+                    lastWarning = "警用包挂载失败（已降级为无警用识别）。"
+                }
+            } catch {
+                lastWarning = "警用包挂载失败（已降级为无警用识别）：\(error.localizedDescription)"
+            }
+        } else if policeEnabled {
+            lastWarning = "警用库已开启但资源包未下载，请在「资源包」页下载警用对讲库。"
+        }
+
         indices = openedIndices
         subtitleStores = stores
         self.session = session
@@ -198,8 +232,8 @@ final class NativeRecognitionEngine: RecognitionEngine {
         onDiagnostic?(RecognitionDiagnostic(
             stateText: Self.stateText(snapshot.state),
             isLocked: snapshot.state == .locked,
-            library: Self.libraryOrder.indices.contains(diagLibIndex)
-                ? Self.libraryOrder[diagLibIndex] : nil,
+            library: activeLibraryOrder.indices.contains(diagLibIndex)
+                ? activeLibraryOrder[diagLibIndex] : nil,
             trackN: snapshot.trackN > 0 ? Int(snapshot.trackN) : nil,
             positionSeconds: snapshot.posSec,
             confidence: snapshot.confidence,
@@ -214,8 +248,8 @@ final class NativeRecognitionEngine: RecognitionEngine {
         // 不发（上层保留上一行或自行清屏，与上游非 LOCKED 清字幕一致）。
         guard snapshot.state == .locked, snapshot.trackN > 0 else { return }
         let libIndex = Int(snapshot.libIndex)
-        guard Self.libraryOrder.indices.contains(libIndex) else { return }
-        let library = Self.libraryOrder[libIndex]
+        guard activeLibraryOrder.indices.contains(libIndex) else { return }
+        let library = activeLibraryOrder[libIndex]
         let trackN = Int(snapshot.trackN)
 
         onMatch?(RecognitionMatch(
