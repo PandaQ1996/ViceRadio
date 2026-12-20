@@ -51,7 +51,7 @@ targets:
       properties:
         CFBundleDisplayName: Vice Radio
         CFBundleName: ViceSubtitles
-        CFBundleShortVersionString: "0.5.1"
+        CFBundleShortVersionString: "0.1.5"
         CFBundleVersion: "6"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
