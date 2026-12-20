@@ -5,11 +5,12 @@ import UniformTypeIdentifiers
 /// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
 struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
-    /// 正在为哪个包选文件导入（V5 外部导入）。
+    /// 正在为哪个包选文件导入（V5 外部导入）。用 sheet(item:) 携带 kind，
+    /// 不再用 SwiftUI fileImporter + @State 回调读 kind：Form 随下载进度
+    /// 高频重渲染时 @State 可能被重置，回调 guard 静默失败、选文件毫无反应
+    /// （police_pack 2.zip 两次实测）。UIKit 选择器的 coordinator 直接持有
+    /// kind 值，选中即回调，不依赖视图状态存活。
     @State private var importingKind: ResourcePackKind?
-    /// 选择器呈现与 importingKind 分开：绑定 set(false) 若先于回调执行会清空 kind，
-    /// 导致选完文件回调 guard 失败、界面毫无反应（police_pack 2.zip 实测 bug）。
-    @State private var showingImporter = false
     /// 刚复制直链的包（按钮短暂显示「已复制」）。
     @State private var copiedKind: ResourcePackKind?
 
@@ -82,16 +83,18 @@ struct ResourcePackView: View {
         .onAppear {
             resourcePackManager.refreshStatesFromDisk()
         }
-        .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: [.zip, .archive],
-            allowsMultipleSelection: false
-        ) { result in
-            defer { importingKind = nil }
-            guard let kind = importingKind,
-                  case .success(let urls) = result,
-                  let url = urls.first else { return }
-            resourcePackManager.importPack(kind, from: url)
+        .sheet(item: $importingKind) { kind in
+            ZipDocumentPicker(kind: kind) { url in
+                importingKind = nil
+                // 选中文件立即记日志，导入链路任何一步失败都能在诊断页看到。
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 已选择导入文件 \(url.lastPathComponent)")
+                resourcePackManager.importPack(kind, from: url)
+            } onCancel: {
+                importingKind = nil
+                DiagnosticLog.shared.logPack("\(kind.displayName) 取消选择导入文件")
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -170,7 +173,6 @@ struct ResourcePackView: View {
                 .buttonStyle(.borderedProminent)
                 Button("导入") {
                     importingKind = kind
-                    showingImporter = true
                 }
                 .buttonStyle(.bordered)
             }
@@ -211,7 +213,6 @@ struct ResourcePackView: View {
                 }
                 Button("导入替换") {
                     importingKind = kind
-                    showingImporter = true
                 }
                 Button("删除", role: .destructive) {
                     resourcePackManager.deletePack(kind)
@@ -228,7 +229,6 @@ struct ResourcePackView: View {
                 .buttonStyle(.borderedProminent)
                 Button("导入") {
                     importingKind = kind
-                    showingImporter = true
                 }
                 .buttonStyle(.bordered)
             }
@@ -288,6 +288,59 @@ struct ResourcePackView: View {
         if total < 60 { return "\(total) 秒" }
         if total < 3600 { return "\(total / 60) 分 \(total % 60) 秒" }
         return "\(total / 3600) 小时 \(total % 3600 / 60) 分"
+    }
+}
+
+extension ResourcePackKind: Identifiable {
+    var id: String { rawValue }
+}
+
+/// UIKit 文档选择器（替代 SwiftUI fileImporter，见 importingKind 注释）。
+/// asCopy=false 给安全作用域 URL，importPack 内 start/stop 访问并分块复制带进度。
+private struct ZipDocumentPicker: UIViewControllerRepresentable {
+    let kind: ResourcePackKind
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.zip, .archive], asCopy: false)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: (URL) -> Void
+        private let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]
+        ) {
+            guard let url = urls.first else {
+                DiagnosticLog.shared.logPack("文件选择器回调但无文件 URL")
+                onCancel()
+                return
+            }
+            onPick(url)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
     }
 }
 
