@@ -16,7 +16,8 @@ struct ContentView: View {
         // 主题色/logo 按英文原名匹配（中文译名匹配不到 logo 关键词）。
         StationTheme.make(
             stationName: viewModel.stationNameEN ?? viewModel.stationName,
-            library: viewModel.libraryKind)
+            library: viewModel.libraryKind,
+            policeLogoAsset: viewModel.policeAgency.logoAsset)
     }
 
     private var isLocked: Bool {

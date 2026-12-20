@@ -144,7 +144,8 @@ struct StationTheme {
         (VicePalette.gold, VicePalette.neonPink)
     ]
 
-    static func make(stationName: String?, library: LibraryKind?) -> StationTheme {
+    static func make(stationName: String?, library: LibraryKind?,
+                     policeLogoAsset: String = "vice-city-police") -> StationTheme {
         let name = stationName?.trimmingCharacters(in: .whitespaces) ?? ""
         // FNV-1a 稳定哈希（不用 Swift Hasher，它每次启动种子不同）。
         var hash: UInt64 = 0xcbf29ce484222325
@@ -153,12 +154,15 @@ struct StationTheme {
             hash = hash &* 0x100000001b3
         }
         let lower = name.lowercased()
-        // 警察对讲无电台名，按库类型直接用 VCPD 警徽图标。
+        // 警察对讲无电台名，按地点映射的机构警徽图标（默认 VCPD）。
         let logoAsset = library == .police
-            ? "vice-city-police"
+            ? policeLogoAsset
             : logoKeywords.first { lower.contains($0.0) }?.1
         // 专属主题色优先（logo 主色深色渐变），无匹配走哈希色板。
-        let palette = logoAsset.flatMap { stationPalettes[$0] }
+        // 各机构警徽共用警徽蓝主题（与电台图标同呈现：透明底+辉光）。
+        let palette = (library == .police
+            ? stationPalettes["vice-city-police"]
+            : logoAsset.flatMap { stationPalettes[$0] })
             ?? (name.isEmpty
                 ? (VicePalette.nightPurple, VicePalette.neonPink)
                 : palettes[Int(hash % UInt64(palettes.count))])
