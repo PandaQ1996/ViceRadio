@@ -1,0 +1,203 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+/// 一次引擎 step 的诊断快照（真引擎每 420ms 一次，Mock 每 2s 一次）。
+/// 供诊断页实时展示 + 写入诊断日志做真机调参依据。
+struct RecognitionDiagnostic: Equatable {
+    /// 引擎状态文案：SEARCHING / SWITCHING / LOCKED / LOST / MOCK。
+    let stateText: String
+    let isLocked: Bool
+    let library: LibraryKind?
+    let trackN: Int?
+    let positionSeconds: Double
+    /// 引擎 confidence 原值（不保证归一化）。
+    let confidence: Double
+    let votes: Int?
+    /// 引擎侧输入电平 dB（真引擎 out[5]；Mock 为 nil）。
+    let levelDb: Double?
+    /// 本步匹配耗时 ms（真引擎 out[6]；Mock 为 nil）。
+    let matchMs: Double?
+    /// 匹配级联阶段（真引擎 out[10]；Mock 为 nil）。
+    let matchStage: Int?
+    let timestamp: Date
+
+    /// 展示用归一化分数 0...1（confidence 钳制；仅供电平条）。
+    var normalizedScore: Double { min(max(confidence, 0), 1) }
+}
+
+/// 诊断日志：内存环形缓冲 + 落盘到 Documents/Diagnostics/，
+/// 用户在诊断页点「导出诊断日志」经系统分享发给开发者调参。
+///
+/// 记录内容：
+/// - 会话启停、引擎种类、资源包就绪情况、错误；
+/// - 每秒一条麦克风电平（UI 电平 0...1 + 引擎 dB）；
+/// - 每次引擎 step 的状态/票数/置信度/位置/耗时/阶段；
+/// - 认出的电台/库/轨号变化与时间点。
+/// 不记录音频本身，不上传任何数据；导出完全由用户手动分享。
+final class DiagnosticLog: ObservableObject {
+    /// 最近日志行（诊断页预览，最新在最后）。
+    @Published private(set) var recentLines: [String] = []
+    /// 本次会话日志文件（导出用；首次记录时创建）。
+    @Published private(set) var currentFileURL: URL?
+
+    private let lock = NSLock()
+    private var fileHandle: FileHandle?
+    private var lineCount = 0
+    private let maxRecentLines = 300
+    private let sessionStart = Date()
+
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }()
+
+    private static let fileNameFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }()
+
+    init() {
+        log("SESSION", "诊断日志开始 设备=\(UIDevice.current.model) 系统=\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+    }
+
+    deinit {
+        lock.lock()
+        try? fileHandle?.close()
+        lock.unlock()
+    }
+
+    // MARK: - 记录
+
+    /// 通用事件行：[时间 +已运行秒数] [类别] 内容
+    func log(_ category: String, _ message: String) {
+        let now = Date()
+        let elapsed = now.timeIntervalSince(sessionStart)
+        let line = "[\(Self.timestampFormatter.string(from: now)) +\(String(format: "%.1f", elapsed))s] [\(category)] \(message)"
+        append(line)
+    }
+
+    func logInputLevel(uiLevel: Float, engineLevelDb: Double?) {
+        let dbText = engineLevelDb.map { String(format: "%.1f dB", $0) } ?? "n/a"
+        log("LEVEL", "麦克风电平 UI=\(String(format: "%.3f", uiLevel)) 引擎=\(dbText)")
+    }
+
+    func logDiagnostic(_ diagnostic: RecognitionDiagnostic) {
+        let library = diagnostic.library?.rawValue ?? "-"
+        let track = diagnostic.trackN.map(String.init) ?? "-"
+        let votes = diagnostic.votes.map(String.init) ?? "-"
+        let level = diagnostic.levelDb.map { String(format: "%.1f", $0) } ?? "-"
+        let matchMs = diagnostic.matchMs.map { String(format: "%.1f", $0) } ?? "-"
+        let stage = diagnostic.matchStage.map(String.init) ?? "-"
+        log(
+            "STEP",
+            "状态=\(diagnostic.stateText) 库=\(library) 轨=\(track) "
+                + "位置=\(String(format: "%.2f", diagnostic.positionSeconds))s "
+                + "票数=\(votes) 置信度=\(String(format: "%.4f", diagnostic.confidence)) "
+                + "电平dB=\(level) 匹配ms=\(matchMs) 阶段=\(stage)"
+        )
+    }
+
+    func logStationChange(stationName: String?, library: LibraryKind?, trackN: Int?, title: String?) {
+        log(
+            "MATCH",
+            "认出 电台=\(stationName ?? "未知") 库=\(library?.displayName ?? "-") "
+                + "轨=\(trackN.map(String.init) ?? "-") 内容=\(title ?? "-")"
+        )
+    }
+
+    // MARK: - 导出 / 清空
+
+    /// 生成可分享的日志文件快照（复制当前文件，避免分享时仍在写入）。
+    /// 无日志文件时返回 nil。
+    func exportFileURL() -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let currentFileURL else { return nil }
+        try? fileHandle?.synchronize()
+        let exportURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ViceSubtitles-诊断日志-\(Self.fileNameFormatter.string(from: Date())).log")
+        try? FileManager.default.removeItem(at: exportURL)
+        do {
+            try FileManager.default.copyItem(at: currentFileURL, to: exportURL)
+            return exportURL
+        } catch {
+            return currentFileURL
+        }
+    }
+
+    /// 清空内存预览并开始新会话文件（旧文件保留在 Documents/Diagnostics）。
+    func clear() {
+        lock.lock()
+        try? fileHandle?.close()
+        fileHandle = nil
+        lineCount = 0
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            self?.recentLines = []
+            self?.currentFileURL = nil
+        }
+        log("SESSION", "日志已清空，开始新会话")
+    }
+
+    var totalLineCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return lineCount
+    }
+
+    // MARK: - 内部
+
+    private func append(_ line: String) {
+        lock.lock()
+        ensureFileLocked()
+        if let data = (line + "\n").data(using: .utf8) {
+            try? fileHandle?.write(contentsOf: data)
+        }
+        lineCount += 1
+        lock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.recentLines.append(line)
+            if self.recentLines.count > self.maxRecentLines {
+                self.recentLines.removeFirst(self.recentLines.count - self.maxRecentLines)
+            }
+        }
+    }
+
+    /// 懒创建会话日志文件：Documents/Diagnostics/session-<时间>.log
+    private func ensureFileLocked() {
+        guard fileHandle == nil else { return }
+        let directory = AppPaths.documentsDirectory
+            .appendingPathComponent("Diagnostics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(
+            "session-\(Self.fileNameFormatter.string(from: sessionStart)).log"
+        )
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        fileHandle = try? FileHandle(forWritingTo: url)
+        _ = try? fileHandle?.seekToEnd()
+        DispatchQueue.main.async { [weak self] in
+            self?.currentFileURL = url
+        }
+    }
+}
+
+/// 系统分享面板（iPadOS 16.6 可用；ShareLink 分享文件亦可，
+/// 这里用 UIActivityViewController 以便导出前生成快照文件）。
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
