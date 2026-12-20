@@ -104,7 +104,7 @@ targets:
       # 引擎 police_matcher 的 WVT1/SPF1 模板 zlib 解压（iOS 系统 libz）
       - sdk: libz.tbd
       # 资源包解压：系统 Compression 框架 inflate（Resources/ZipExtractor.swift）
-      - sdk: Compression.framework
+      - sdk: libcompression.tbd
       # 麦克风采集（Audio/AudioCapture.swift）
       - sdk: AVFoundation.framework
 
