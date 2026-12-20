@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Vice City 视觉系统（iPadOS 16.6 可用 API，无 Liquid Glass）。
 ///
@@ -75,6 +76,25 @@ struct StationTheme {
     let primary: Color
     let secondary: Color
     let monogram: String
+    /// 游戏内真实台标 asset 名（Assets.xcassets station-*），无匹配为 nil 走字母徽章。
+    var logoAsset: String? = nil
+
+    private static let logoKeywords: [(String, String)] = [
+        ("afrobank", "afrobank-fm"), ("back country", "back-country-radio"),
+        ("chamber", "the-chamber-106-6"), ("circoloco", "circoloco-records-radio"),
+        ("cocoteo", "cocoteo-fm"), ("dirty south", "dirty-south-classics"),
+        ("emotion", "emotion-98-3"), ("flash fm", "flash-fm"),
+        ("gloriana", "gloriana-blues-radio"), ("honey fm", "honey-fm"),
+        ("kaleidoscope", "kaleidoscope-fm"), ("leonida jazz", "leonida-jazz-radio"),
+        ("la ola", "radio-la-ola"), ("on-u", "radio-on-u"),
+        ("stockyard", "stockyard-fm"), ("symphony", "symphony-fm"),
+        ("the wipe", "the-wipe"), ("v-rock", "v-rock"),
+        ("vcrr", "vcrr"), ("vice city rap", "vcrr"),
+        ("vice city fm", "vice-city-fm"), ("wktt", "wktt"),
+        ("hit the bricks", "wktt"), ("richard bastion", "wktt"),
+        ("dr. nita", "the-wipe"), ("el otro lado", "the-wipe"), ("she got assets", "the-wipe"),
+        ("worldwide", "worldwide-fm"),
+    ]
 
     private static let palettes: [(Color, Color)] = [
         (VicePalette.neonPink, VicePalette.sunsetOrange),
@@ -96,10 +116,12 @@ struct StationTheme {
         let palette = name.isEmpty
             ? (VicePalette.libraryColor(library), VicePalette.bayCyan)
             : palettes[Int(hash % UInt64(palettes.count))]
+        let lower = name.lowercased()
         return StationTheme(
             primary: palette.0,
             secondary: palette.1,
-            monogram: monogram(for: name, library: library)
+            monogram: monogram(for: name, library: library),
+            logoAsset: logoKeywords.first { lower.contains($0.0) }?.1
         )
     }
 
@@ -209,6 +231,18 @@ struct StationBadge: View {
                 ? 0.5 + 0.5 * sin(context.date.timeIntervalSinceReferenceDate * 2.2)
                 : 0.0
             ZStack {
+                if let logo = theme.logoAsset {
+                    // 真实台标：浅色底保证深色 logo 在深色界面可读。
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .fill(Color.white.opacity(0.92))
+                    if let path = Bundle.main.path(forResource: logo, ofType: "png"),
+                       let uiImage = UIImage(contentsOfFile: path) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(size * 0.08)
+                    }
+                } else {
                 RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                     .fill(theme.gradient)
                 // 斜向高光，模拟霓虹招牌的玻璃感。
@@ -236,6 +270,7 @@ struct StationBadge: View {
                     .frame(height: size * 0.20, alignment: .bottom)
                 }
                 .padding(size * 0.10)
+                }
             }
             .frame(width: size, height: size)
             .shadow(color: theme.primary.opacity(isActive ? 0.35 + 0.30 * phase : 0.22),

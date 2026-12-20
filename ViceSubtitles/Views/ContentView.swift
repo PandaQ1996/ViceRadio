@@ -241,8 +241,9 @@ struct ContentView: View {
                     .foregroundColor(isCurrent ? stationTheme.primary : .secondary)
             }
         }
-        .opacity(isCurrent ? 1.0 : 0.52)
-        .scaleEffect(isCurrent ? 1.0 : 0.98)
+        .opacity(isCurrent ? 1.0 : 0.45)
+        .lineLimit(isCurrent ? nil : 2)
+        .clipped()
     }
 
     // MARK: - 匹配信息
