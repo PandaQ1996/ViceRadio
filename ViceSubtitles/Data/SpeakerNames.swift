@@ -200,6 +200,9 @@ enum SpeakerNames {
         "co-host": "搭档主持",
         "guest": "嘉宾",
         "dispatcher": "调度员",
+        // 警用包实测取值（2026-12-21 police_pack cue.speaker，
+        // 1066525 行均为此值，其余为空）：调度员。
+        "central/heli dispatch": "调度员",
         "dispatch": "调度中心",
         "officer": "警员",
         "police officer": "警员",
