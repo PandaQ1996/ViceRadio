@@ -24,7 +24,7 @@
 - **识别核心**：基于 [cuicui-V5/gtavi-radio-zh-android](https://github.com/cuicui-V5/gtavi-radio-zh-android) 的 C++ 指纹引擎移植适配到 iOS
 - **识别资源包**：来自上述项目的 Releases（radio / music / npc / police 资源包）
 - **字幕翻译**：来自 [liusihang/GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 及社区贡献者的听写、翻译与校对
-- **灵感来源**：[ViceFrequency](https://github.com/CedricChanning/ViceFrequency)（iPadOS 26，TestFlight）——本项目是其 iPadOS 16.6 适配实现，界面与交互借鉴学习其设计
+- **灵感来源**：[ViceFrequency](https://github.com/CedricChanning/ViceFrequency)（iPadOS 26，TestFlight），作者小红书 [@小蜗壳壳Cedric](https://xhslink.com/o/3DmQFz6EKCa)——本项目是其 iPadOS 16.6 适配实现，界面与交互借鉴学习其设计
 - **相关项目**：[liusihang/Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（Windows）
 - 感谢 audfprint、ORBT、Zstandard 的开发者与贡献者
 
