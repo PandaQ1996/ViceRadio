@@ -1,3 +1,4 @@
+import MessageUI
 import SwiftUI
 
 /// 诊断页：实时麦克风电平、匹配分数/票数、引擎状态、日志预览与导出。
@@ -10,6 +11,10 @@ struct DiagnosticsView: View {
     @State private var exportURL: URL?
     @State private var showShare = false
     @State private var showClearConfirm = false
+    @State private var showFeedback = false
+    @State private var symptom = ""
+    @State private var showMailComposer = false
+    @State private var showNoMailAlert = false
 
     init(log: DiagnosticLog) {
         _log = ObservedObject(wrappedValue: log)
@@ -32,6 +37,23 @@ struct DiagnosticsView: View {
             if let exportURL {
                 ActivityView(items: [exportURL])
             }
+        }
+        .sheet(isPresented: $showFeedback) { feedbackSheet }
+        .sheet(isPresented: $showMailComposer) {
+            MailComposerView(
+                recipient: "pandaq@muse.ai",
+                subject: "Vice Radio 问题反馈",
+                body: log.feedbackMailBody(symptom: symptom),
+                attachmentURL: log.exportFileURL())
+        }
+        .alert("未设置邮件账户", isPresented: $showNoMailAlert) {
+            Button("改用导出分享") {
+                exportURL = log.exportFileURL()
+                showShare = exportURL != nil
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本机没有可用的邮件账户，无法直接发送。可导出日志后用其他方式发给 Rio（pandaq@muse.ai）。")
         }
         .confirmationDialog("清空诊断日志？", isPresented: $showClearConfirm) {
             Button("清空并开始新会话", role: .destructive) { log.clear() }
@@ -215,7 +237,18 @@ struct DiagnosticsView: View {
                 .buttonStyle(.bordered)
             }
 
-            Text("日志只记录电平、分数、认出电台与时间点，不含音频；导出由你手动分享。")
+            Button {
+                showFeedback = true
+            } label: {
+                Label("发送给 Rio", systemImage: "paperplane.fill")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
+            .tint(VicePalette.bayCyan)
+
+            Text("日志记录电平、分数、认出电台、资源包下载/导入事件与时间点，不含音频；发送由你手动确认。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }
@@ -226,8 +259,87 @@ struct DiagnosticsView: View {
     private func lineColor(_ line: String) -> Color {
         if line.contains("[ERROR]") { return .red }
         if line.contains("[MATCH]") { return VicePalette.palmGreen }
+        if line.contains("[PACK]") { return VicePalette.bayCyan }
         if line.contains("[STEP]") { return Color.white.opacity(0.75) }
         return Color.white.opacity(0.55)
+    }
+}
+
+extension DiagnosticsView {
+    /// 反馈表单：填症状 -> 邮件发 pandaq@muse.ai（附设备/系统/日志）。
+    private var feedbackSheet: some View {
+        NavigationStack {
+            Form {
+                Section("问题症状") {
+                    TextEditor(text: $symptom)
+                        .frame(minHeight: 140)
+                    Text("例：警用包下载到 82% 失败；切电台后歌名对但电台名没变。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                Section("将附带") {
+                    LabeledContent("设备信息", value: DiagnosticLog.deviceDescription)
+                        .font(.footnote)
+                    LabeledContent("诊断日志", value: "\(log.totalLineCount) 行")
+                    LabeledContent("收件人", value: "pandaq@muse.ai")
+                }
+            }
+            .navigationTitle("发送给 Rio")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showFeedback = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("写邮件") {
+                        showFeedback = false
+                        if MFMailComposeViewController.canSendMail() {
+                            showMailComposer = true
+                        } else {
+                            showNoMailAlert = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 系统邮件撰写（iPadOS 16.6 可用），附件为诊断日志快照。
+struct MailComposerView: UIViewControllerRepresentable {
+    let recipient: String
+    let subject: String
+    let body: String
+    let attachmentURL: URL?
+
+    func makeUIViewController(context: Context) -> MFMailComposeViewController {
+        let composer = MFMailComposeViewController()
+        composer.mailComposeDelegate = context.coordinator
+        composer.setToRecipients([recipient])
+        composer.setSubject(subject)
+        composer.setMessageBody(body, isHTML: false)
+        if let attachmentURL,
+           let data = try? Data(contentsOf: attachmentURL) {
+            composer.addAttachmentData(
+                data, mimeType: "text/plain",
+                fileName: attachmentURL.lastPathComponent)
+        }
+        return composer
+    }
+
+    func updateUIViewController(
+        _ uiViewController: MFMailComposeViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, MFMailComposeViewControllerDelegate {
+        func mailComposeController(
+            _ controller: MFMailComposeViewController,
+            didFinishWith result: MFMailComposeResult,
+            error: Error?
+        ) {
+            controller.dismiss(animated: true)
+        }
     }
 }
 

@@ -1,8 +1,11 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
 struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
+    /// 正在为哪个包选文件导入（V5 外部导入）。
+    @State private var importingKind: ResourcePackKind?
 
     var body: some View {
         Form {
@@ -22,7 +25,7 @@ struct ResourcePackView: View {
             } header: {
                 Text("警用对讲库")
             } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。")
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。大包也可在电脑上下载 zip 后点「导入」。")
             }
 
             Section("存储") {
@@ -61,6 +64,19 @@ struct ResourcePackView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             resourcePackManager.refreshStatesFromDisk()
+        }
+        .fileImporter(
+            isPresented: Binding(
+                get: { importingKind != nil },
+                set: { if !$0 { importingKind = nil } }),
+            allowedContentTypes: [.zip],
+            allowsMultipleSelection: false
+        ) { result in
+            defer { importingKind = nil }
+            guard let kind = importingKind,
+                  case .success(let urls) = result,
+                  let url = urls.first else { return }
+            resourcePackManager.importPack(kind, from: url)
         }
     }
 
@@ -132,10 +148,16 @@ struct ResourcePackView: View {
     private func packActionButton(kind: ResourcePackKind, state: ResourcePackState) -> some View {
         switch state {
         case .notDownloaded:
-            Button("下载") {
-                resourcePackManager.download(kind)
+            HStack(spacing: 8) {
+                Button("下载") {
+                    resourcePackManager.download(kind)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("导入") {
+                    importingKind = kind
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.borderedProminent)
         case .downloading:
             HStack(spacing: 8) {
                 Button("暂停") {
@@ -168,6 +190,9 @@ struct ResourcePackView: View {
                 Button("重新下载") {
                     resourcePackManager.download(kind)
                 }
+                Button("导入替换") {
+                    importingKind = kind
+                }
                 Button("删除", role: .destructive) {
                     resourcePackManager.deletePack(kind)
                 }
@@ -176,10 +201,16 @@ struct ResourcePackView: View {
                     .foregroundColor(.green)
             }
         case .failed:
-            Button("重试") {
-                resourcePackManager.download(kind)
+            HStack(spacing: 8) {
+                Button("重试") {
+                    resourcePackManager.download(kind)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("导入") {
+                    importingKind = kind
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.borderedProminent)
         }
     }
 

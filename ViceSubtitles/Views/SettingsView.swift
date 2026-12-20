@@ -129,13 +129,13 @@ struct SettingsView: View {
                 } label: {
                     Label("诊断与日志导出", systemImage: "waveform.path.ecg")
                 }
-                Text("实时查看麦克风电平与匹配分数；识别不准时导出诊断日志发给开发者调参。")
+                Text("实时查看麦克风电平与匹配分数；出问题时点「发送给 Rio」，附设备信息与诊断日志反馈。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
 
             Section("关于") {
-                LabeledContent("版本", value: "0.4.0")
+                LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-")
                 LabeledContent("系统要求", value: "iPadOS 16.0+")
                 LabeledContent("安装方式", value: "未签名 IPA + TrollStore")
                 Text("麦克风音频仅在本机用于识别，不上传。识别核心将移植开源项目 cuicui-V5/gtavi-radio-zh-android 的 C++ 指纹引擎。")
