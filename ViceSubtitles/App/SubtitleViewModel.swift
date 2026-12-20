@@ -39,7 +39,7 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var lastDiagnostic: RecognitionDiagnostic?
 
     /// 诊断日志（导出调参用，见 Diagnostics/DiagnosticLog.swift）。
-    let diagnosticLog = DiagnosticLog()
+    let diagnosticLog = DiagnosticLog.shared
 
     /// 切换引擎需在停止状态下进行（识别中切换会被忽略并提示）。
     @Published var engineKind: EngineKind = .mock {
