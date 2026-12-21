@@ -1,8 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
+/// 2026-12-21 恢复外部文件导入：已下载的 zip 可直接选文件导入。
 struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
+    /// 文件导入选择器：记录正在为哪个包选文件。
+    @State private var importKind: ResourcePackKind = .police
+    @State private var showImporter = false
 
     var body: some View {
         Form {
@@ -11,7 +16,8 @@ struct ResourcePackView: View {
             } header: {
                 Text("基础资源包")
             } footer: {
-                Text(ResourcePackKind.base.detailText)
+                Text(ResourcePackKind.base.detailText
+                     + "已有 base_packs.zip 文件时，可点「从文件导入」直接导入。")
             }
 
             Section {
@@ -22,7 +28,7 @@ struct ResourcePackView: View {
             } header: {
                 Text("警用对讲库")
             } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停、断点续传与锁屏后台继续；若下载链接过期（HTTP 618），会自动清除失效断点并从头重新下载。")
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停、断点续传与锁屏后台继续；若下载链接过期（HTTP 618），会自动清除失效断点并从头重新下载。已有 police_pack.zip 文件时，可点「从文件导入」直接导入，不用重新下载。")
             }
 
             Section("存储") {
@@ -62,6 +68,27 @@ struct ResourcePackView: View {
         .onAppear {
             resourcePackManager.refreshStatesFromDisk()
         }
+        // .data 兜底：部分下载器存的 zip 类型不标准，只认 .zip
+        // 会在选择器里灰掉选不了；大小 + zip 校验会拦错文件。
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.zip, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    resourcePackManager.importPack(importKind, from: url)
+                }
+            case .failure(let error):
+                resourcePackManager.importPickerFailed(importKind, error: error)
+            }
+        }
+    }
+
+    private func startImport(kind: ResourcePackKind) {
+        importKind = kind
+        showImporter = true
     }
 
     @ViewBuilder
@@ -100,21 +127,22 @@ struct ResourcePackView: View {
             }
 
             switch state {
-            case .downloading(let progress), .extracting(let progress),
-                 .paused(let progress):
+            case .downloading(let progress), .importing(let progress),
+                 .extracting(let progress), .paused(let progress):
                 ProgressView(value: progress, total: 1.0)
                     .tint(VicePalette.neonPink)
             default:
                 EmptyView()
             }
 
-            // 下载速度 + 剩余时间（V4）。
-            if case .downloading = state,
+            // 下载/导入速度 + 剩余时间（V4，导入复用同一信息行）。
+            if isTransferring(state),
                let info = resourcePackManager.downloadInfo[kind],
                info.totalBytes > 0 {
                 HStack(spacing: 12) {
                     Label(Self.formatSpeed(info.bytesPerSecond),
-                          systemImage: "arrow.down.circle")
+                          systemImage: isImporting(state)
+                              ? "square.and.arrow.down" : "arrow.down.circle")
                     if let eta = info.etaSeconds {
                         Label("剩余约 \(Self.formatETA(eta))",
                               systemImage: "timer")
@@ -128,14 +156,42 @@ struct ResourcePackView: View {
         .padding(.vertical, 4)
     }
 
+    private func isImporting(_ state: ResourcePackState) -> Bool {
+        if case .importing = state { return true }
+        return false
+    }
+
+    private func isTransferring(_ state: ResourcePackState) -> Bool {
+        switch state {
+        case .downloading, .importing: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private func importButton(kind: ResourcePackKind) -> some View {
+        Button("从文件导入") {
+            startImport(kind: kind)
+        }
+        .buttonStyle(.bordered)
+    }
+
     @ViewBuilder
     private func packActionButton(kind: ResourcePackKind, state: ResourcePackState) -> some View {
         switch state {
         case .notDownloaded:
-            Button("下载") {
-                resourcePackManager.download(kind)
+            HStack(spacing: 8) {
+                Button("下载") {
+                    resourcePackManager.download(kind)
+                }
+                .buttonStyle(.borderedProminent)
+                importButton(kind: kind)
             }
-            .buttonStyle(.borderedProminent)
+        case .importing:
+            Button("取消", role: .destructive) {
+                resourcePackManager.cancelImport(kind)
+            }
+            .buttonStyle(.bordered)
         case .downloading:
             HStack(spacing: 8) {
                 Button("暂停") {
@@ -153,6 +209,7 @@ struct ResourcePackView: View {
                     resourcePackManager.download(kind)
                 }
                 .buttonStyle(.borderedProminent)
+                importButton(kind: kind)
                 Button("取消", role: .destructive) {
                     resourcePackManager.cancelDownload(kind)
                 }
@@ -168,6 +225,9 @@ struct ResourcePackView: View {
                 Button("重新下载") {
                     resourcePackManager.download(kind)
                 }
+                Button("从文件导入") {
+                    startImport(kind: kind)
+                }
                 Button("删除", role: .destructive) {
                     resourcePackManager.deletePack(kind)
                 }
@@ -176,11 +236,15 @@ struct ResourcePackView: View {
                     .foregroundColor(.green)
             }
         case .failed:
-            Button("重试") {
-                // 618 时断点已自动清除全新重下；其它失败从断点续传。
-                resourcePackManager.retryDownload(kind)
+            HStack(spacing: 8) {
+                Button("重试") {
+                    // 618 时断点已自动清除全新重下；其它失败从断点续传；
+                    // 导入/解压失败且完整文件在盘时直接再试解压。
+                    resourcePackManager.retryDownload(kind)
+                }
+                .buttonStyle(.borderedProminent)
+                importButton(kind: kind)
             }
-            .buttonStyle(.borderedProminent)
         }
     }
 
@@ -188,7 +252,7 @@ struct ResourcePackView: View {
         switch state {
         case .ready: return .green
         case .failed: return .red
-        case .downloading, .extracting: return .accentColor
+        case .downloading, .importing, .extracting: return .accentColor
         case .paused: return .orange
         case .notDownloaded: return .secondary
         }
