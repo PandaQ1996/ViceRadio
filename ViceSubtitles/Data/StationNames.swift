@@ -76,6 +76,25 @@ enum StationNames {
         return (zhValue, enValue)
     }
 
+    /// 可筛选频道（英文原名，筛选 Picker 用）：主电台在前、节目/播客在后。
+    static let filterableStations: [String] = [
+        "Vice City FM", "Flash FM", "Emotion 98.3", "V-Rock",
+        "Vice City Rap Radio", "Circoloco Records Radio", "Radio La Ola",
+        "Radio On-U", "Back Country Radio", "The Chamber 106.6",
+        "The Vault Radio", "Honey FM", "Stockyard FM", "AfroBank FM",
+        "Cocoteo FM", "Dirty South Classics", "Gloriana Blues Radio",
+        "Kaleidoscope FM", "Leonida Jazz Radio", "Symphony FM",
+        "Worldwide FM", "The Wipe Talk Radio", "WKTT Talk Radio",
+        "El Otro Lado", "Final Act", "Hit the Bricks", "Liquid City",
+        "Ask Dr. Nita", "Drunk Kings", "She Got Assets",
+        "The Richard Bastion Show", "The Safe Trap",
+        "The Sniper of La Perle", "Vice City True Stories",
+        "Fuck, Marry, Murder",
+    ]
+
+    /// 筛选比较用规范化（与译名表查找同规则）。
+    static func normalizedKey(_ english: String) -> String { normalize(english) }
+
     private static func lookup(_ english: String) -> String? {
         table[normalize(english)]
     }
