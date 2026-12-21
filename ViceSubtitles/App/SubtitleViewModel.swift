@@ -46,6 +46,10 @@ final class SubtitleViewModel: ObservableObject {
     /// 警用对讲历史（0.1.17 可滚动历史）：不含当前句，按时间正序，最多保留
     /// 最近 30 条已播报的警用字幕；警用界面可上下滚动翻看更早的句子。
     @Published private(set) var policeHistory: [SubtitleLine] = []
+    @Published private(set) var radioHistory: [SubtitleLine] = []
+    private var radioLineHistory: [SubtitleLine] = []
+    private var lastOffsetKey: String?
+    private var lastOffsetSeconds: Double = 0
     @Published private(set) var inputLevel: Float = 0
     @Published private(set) var subtitleDatabaseReady = false
     /// 最近一次引擎诊断快照（诊断页实时分数/状态）。
@@ -529,19 +533,31 @@ final class SubtitleViewModel: ObservableObject {
         }
         // 活跃行：最后一个 a <= offset 且 offset < b（SubtitleStore.line）；
         // 落在行间空隙时保留最近上一行，避免 UI 闪空。
-        let current = match.trackN.flatMap { store?.line(trackN: $0, at: match.offsetSeconds) }
-            ?? lines.last { $0.startSeconds <= match.offsetSeconds }
-            ?? SampleSubtitles.line(contentID: match.contentID, at: match.offsetSeconds)
+        // 歌词防跳（0.1.21）：同轨位置大幅回退视为误锁投影，钳制不回退。
+        var effectiveOffset = match.offsetSeconds
+        if !isTrackChange, infoKey != nil, infoKey == lastOffsetKey,
+           effectiveOffset < lastOffsetSeconds - 2.0 {
+            effectiveOffset = lastOffsetSeconds
+        }
+        if infoKey != nil {
+            lastOffsetKey = infoKey
+            lastOffsetSeconds = max(isTrackChange ? 0 : lastOffsetSeconds, effectiveOffset)
+        }
+        let current = match.trackN.flatMap { store?.line(trackN: $0, at: effectiveOffset) }
+            ?? lines.last { $0.startSeconds <= effectiveOffset }
+            ?? SampleSubtitles.line(contentID: match.contentID, at: effectiveOffset)
 
         lastMatchAt = Date()
         if let current {
             currentLine = current
             // 兜底上一行已结束 >1s（尾奏/行间长空隙）同样算间歇弱化，
             // 避免最后一句以正常亮度挂满整个空档。
-            isSubtitleGap = match.offsetSeconds > current.endSeconds + 1.0
+            isSubtitleGap = effectiveOffset > current.endSeconds + 1.0
+        } else if isTrackChange {
+            // 前奏残留修复（0.1.21）：已切新轨但首句未到，立即清旧歌词。
+            currentLine = nil; previousLine = nil; nextLine = nil
+            isSubtitleGap = true
         } else if currentLine != nil {
-            // 新轨/新段尚无字幕行（切歌前奏、串场空档）：保持上一句
-            // 弱化显示，不弹检测字样；从未有过字幕时才走聆听引导。
             isSubtitleGap = true
         }
 
@@ -628,6 +644,15 @@ final class SubtitleViewModel: ObservableObject {
         // 「上一句」，改用跨轨历史里最近一条播报做弱化前行；「下一句」是实时
         // 广播、库里没有可预知的内容，nextLine 保持同轨结果（通常空），
         // 下一句识别到后按与电台相同的弹簧动画滚成当前行。
+        if match.library != .police, let current {
+            if radioLineHistory.last?.id != current.id {
+                radioLineHistory.removeAll { $0.id == current.id }
+                radioLineHistory.append(current)
+                if radioLineHistory.count > 31 { radioLineHistory.removeFirst(radioLineHistory.count - 31) }
+            }
+            let hist = Array(radioLineHistory.dropLast())
+            if radioHistory.map({ $0.id }) != hist.map({ $0.id }) { radioHistory = hist }
+        }
         if match.library == .police {
             if let current, let trackN = match.trackN {
                 if policeLineHistory.last?.line.id != current.id {

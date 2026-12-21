@@ -779,7 +779,7 @@ struct ContentView: View {
             nextLine: viewModel.nextLine,
             speaker: displaySpeaker,
             policeMode: viewModel.libraryKind == .police,
-            policeHistory: viewModel.policeHistory,
+            policeHistory: viewModel.libraryKind == .police ? viewModel.policeHistory : viewModel.radioHistory,
             fontSize: effectiveFontSize(for: size),
             languageMode: settings.languageMode,
             focusMode: focusMode,
@@ -1192,9 +1192,7 @@ private struct SubtitlePanelView: View, Equatable {
 
             // 前后行在小高度窗口隐藏，保当前行完整显示不裁切。
             if !focusMode, !compactHeight {
-                if policeMode {
-                    // 0.1.17 警用历史可滚动：上一句槽升级为可上下滚动的历史列表
-                    // （最近 30 条，新句到达自动贴底；可上滑翻看更早句子）。
+                if true {
                     policeHistoryView
                         .frame(height: historyHeight)
                 } else {

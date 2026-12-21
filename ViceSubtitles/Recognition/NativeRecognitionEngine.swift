@@ -117,9 +117,9 @@ final class NativeRecognitionEngine: RecognitionEngine {
         // 若真机出现误认回升，先把 margin 往 1.75 回调，不要先加票数。
         session.configure(
             withSilenceDb: -70,
-            minVotes: 11,
-            margin: 1.65,
-            micGain: 3.5,
+            minVotes: 9,
+            margin: 1.55,
+            micGain: 4.0,
             broadcastCoastSeconds: 12.0
         )
         session.configureAdvanced(with: .extreme, micPolicy: .autoAdaptive)
