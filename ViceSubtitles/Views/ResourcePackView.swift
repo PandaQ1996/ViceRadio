@@ -22,7 +22,7 @@ struct ResourcePackView: View {
             } header: {
                 Text("警用对讲库")
             } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。已下载部分保存在本机，链接过期会自动刷新续传；支持暂停与锁屏后台继续（暂停时当前未下完的一小段会丢弃）。")
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停、断点续传与锁屏后台继续；若下载链接过期（HTTP 618），会自动清除失效断点并从头重新下载。")
             }
 
             Section("存储") {
@@ -177,7 +177,7 @@ struct ResourcePackView: View {
             }
         case .failed:
             Button("重试") {
-                // 清旧 resumeData（旧签名链接），保留本机断点续传。
+                // 618 时断点已自动清除全新重下；其它失败从断点续传。
                 resourcePackManager.retryDownload(kind)
             }
             .buttonStyle(.borderedProminent)
