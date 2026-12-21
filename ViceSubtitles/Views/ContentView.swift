@@ -11,6 +11,29 @@ struct ContentView: View {
     @State private var menuToggled = false
     @State private var centeredLayout = false
     @State private var focusMode = false
+    @State private var showOnboarding = false
+
+    /// 窗口尺寸分档（分屏/侧拉/旋转自适应，借鉴 ViceFrequency 0.3.4）：
+    /// compact=侧拉小窗或三分屏，medium=半屏，regular=全屏/大半屏。
+    private enum WindowClass { case compact, medium, regular }
+
+    private func windowClass(for size: CGSize) -> WindowClass {
+        if size.width < 560 { return .compact }
+        if size.width < 820 { return .medium }
+        return .regular
+    }
+
+    /// 字号随窗口缩放（不改用户设置，放大后自动恢复阅读偏好）。
+    private func effectiveFontSize(for size: CGSize) -> Double {
+        var scale: Double
+        switch windowClass(for: size) {
+        case .compact: scale = 0.72
+        case .medium: scale = 0.86
+        case .regular: scale = 1.0
+        }
+        if size.height < 500 { scale *= 0.9 }
+        return max(16, settings.fontSize * scale)
+    }
 
     private var stationTheme: StationTheme {
         // 主题色/logo 按英文原名匹配（中文译名匹配不到 logo 关键词）。
@@ -32,18 +55,25 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                let isLandscape = geometry.size.width > geometry.size.height
+                let size = geometry.size
+                let isLandscape = size.width > size.height
+                // 窄窗（侧拉/三分屏）即使横向也走上下堆叠，避免左右栏挤裁切。
+                let useSplitLayout = isLandscape && size.width >= 760
                 ZStack {
                     immersiveBackground
                     Group {
-                        if isLandscape {
-                            landscapeLayout
+                        if useSplitLayout {
+                            landscapeLayout(size: size)
                         } else {
-                            portraitLayout
+                            portraitLayout(size: size)
                         }
                     }
-                    .padding(.horizontal, 44)
-                    .padding(.vertical, 36)
+                    .padding(.horizontal, windowClass(for: size) == .compact ? 18 : 36)
+                    .padding(.top, windowClass(for: size) == .compact ? 64 : 72)
+                    .padding(.bottom, menuVisible ? (windowClass(for: size) == .compact ? 24 : 36) : 36)
+                    .frame(width: size.width, height: size.height)
+                    .animation(.easeInOut(duration: 0.3), value: windowClass(for: size) == .compact)
+                    .animation(.easeInOut(duration: 0.3), value: useSplitLayout)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.25)) {
@@ -59,21 +89,43 @@ struct ContentView: View {
                     if menuVisible {
                         VStack {
                             Spacer()
-                            secondaryMenu
+                            let menuHeight = min(size.height * 0.54,
+                                                 size.width < 760 ? 368 : 214)
+                            ScrollView(.vertical, showsIndicators: false) {
+                                VStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    secondaryMenu(size: size)
+                                }
+                                .frame(minHeight: menuHeight, alignment: .bottom)
+                            }
+                            .frame(height: menuHeight)
                         }
-                        .padding(20)
+                        .padding(.horizontal, windowClass(for: size) == .compact ? 12 : 20)
+                        .padding(.bottom, windowClass(for: size) == .compact ? 12 : 20)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    topChrome
-                    bottomRightControl
+                    topChrome(size: size)
+                    // 小窗菜单已含开始按钮，右下胶囊让位避免重叠裁切。
+                    if !(menuVisible && windowClass(for: size) == .compact) {
+                        bottomRightControl(size: size)
+                    }
                 }
+                .frame(width: size.width, height: size.height)
             }
-            .ignoresSafeArea()
+            .ignoresSafeArea(.all)
             .navigationBarHidden(true)
             .onChange(of: resourcePackManager.basePackState) { state in
                 if state == .ready || state == .notDownloaded {
                     viewModel.reloadSubtitleStore()
                 }
+            }
+            .onAppear {
+                if !settings.hasSeenOnboarding {
+                    showOnboarding = true
+                }
+            }
+            .sheet(isPresented: $showOnboarding) {
+                OnboardingView()
             }
             .onChange(of: viewModel.isRecognizing) { recognizing in
                 // 开始识别自动收起菜单，停止后菜单常显。
@@ -102,43 +154,30 @@ struct ContentView: View {
     }
 
     private var immersiveBackground: some View {
-        ZStack {
-            LinearGradient(
-                colors: backgroundColors,
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            if !focusMode {
-                // 压暗保证白字可读，保留主题色氛围。
-                Color.black.opacity(0.28)
-                RadialGradient(
-                    colors: [Color.white.opacity(0.16), .clear],
-                    center: .topLeading, startRadius: 0, endRadius: 640
-                )
-            }
-        }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: viewModel.stationNameEN)
-        .animation(.easeInOut(duration: 0.4), value: focusMode)
-        .animation(.easeInOut(duration: 0.4), value: settings.backgroundMode)
+        ImmersiveBackgroundView(colors: backgroundColors, focusMode: focusMode)
+            .equatable()
+            .ignoresSafeArea(.all)
+            .animation(.easeInOut(duration: 0.6), value: viewModel.stationNameEN)
+            .animation(.easeInOut(duration: 0.4), value: focusMode)
+            .animation(.easeInOut(duration: 0.4), value: settings.backgroundMode)
     }
 
     // MARK: - 布局
 
-    private var landscapeLayout: some View {
+    private func landscapeLayout(size: CGSize) -> some View {
         Group {
             if centeredLayout {
-                subtitlePanel(alignment: .center)
-                    .frame(maxWidth: 900)
+                subtitlePanel(alignment: .center, size: size)
+                    .frame(maxWidth: min(900, size.width - 72))
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
-                HStack(alignment: .center, spacing: 48) {
+                HStack(alignment: .center, spacing: size.width < 900 ? 28 : 48) {
                     if !focusMode {
-                        stationPanel(logoSize: 230)
-                            .frame(width: 320)
+                        stationPanel(logoSize: min(230, size.width * 0.20), compact: false)
+                            .frame(width: min(320, max(230, size.width * 0.30)))
                             .transition(.opacity)
                     }
-                    subtitlePanel(alignment: focusMode ? .center : .leading)
+                    subtitlePanel(alignment: focusMode ? .center : .leading, size: size)
                         .frame(maxWidth: .infinity,
                                alignment: focusMode ? .center : .leading)
                 }
@@ -149,17 +188,21 @@ struct ContentView: View {
 
     // MARK: - 顶栏与右下控制（ViceFrequency 式半透明胶囊）
 
-    private var topChrome: some View {
+    private func topChrome(size: CGSize) -> some View {
         VStack {
             HStack(alignment: .center, spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform")
                         .font(.subheadline.weight(.bold))
-                    Text("Vice Radio")
-                        .font(.subheadline.weight(.bold))
+                    if size.width >= 560 {
+                        Text("Vice Radio")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                    }
                     if centeredLayout {
                         StationBadge(theme: stationTheme,
-                                     isActive: viewModel.isRecognizing, size: 34)
+                                     isActive: viewModel.isRecognizing,
+                                     size: size.width < 560 ? 28 : 34)
                         Text(viewModel.stationNameZH ?? viewModel.stationNameEN ?? "")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -189,7 +232,7 @@ struct ContentView: View {
                         Image(systemName: "gearshape")
                             .font(.body.weight(.semibold))
                             .foregroundColor(.white)
-                            .frame(width: 44, height: 40)
+                            .frame(width: size.width < 560 ? 38 : 44, height: 40)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("设置")
@@ -203,8 +246,8 @@ struct ContentView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 22)
+        .padding(.horizontal, size.width < 560 ? 14 : 28)
+        .padding(.top, 18)
     }
 
     private func chromeButton(icon: String, active: Bool, label: String,
@@ -213,14 +256,14 @@ struct ContentView: View {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
                 .foregroundColor(active ? VicePalette.bayCyan : .white)
-                .frame(width: 44, height: 40)
+                .frame(width: 40, height: 40)
                 .background(Circle().fill(Color.white.opacity(active ? 0.2 : 0)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    private var bottomRightControl: some View {
+    private func bottomRightControl(size: CGSize) -> some View {
         VStack {
             Spacer()
             HStack {
@@ -244,17 +287,22 @@ struct ContentView: View {
                 .allowsHitTesting(!focusMode)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, menuVisible ? 190 : 26)
+        .padding(.horizontal, size.width < 560 ? 14 : 28)
+        .padding(.bottom, menuVisible ? (size.width < 820 ? 250 : 190) : 26)
         .animation(.easeInOut(duration: 0.25), value: menuVisible)
     }
 
-    private var portraitLayout: some View {
-        VStack(spacing: 36) {
+    private func portraitLayout(size: CGSize) -> some View {
+        let compact = windowClass(for: size) == .compact || size.height < 560
+        return VStack(spacing: compact ? 18 : 32) {
             if !focusMode {
-                stationPanel(logoSize: 180)
+                if compact {
+                    stationPanel(logoSize: 84, compact: true)
+                } else {
+                    stationPanel(logoSize: min(180, size.width * 0.30), compact: false)
+                }
             }
-            subtitlePanel(alignment: .center)
+            subtitlePanel(alignment: .center, size: size)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -262,7 +310,42 @@ struct ContentView: View {
 
     // MARK: - 左侧台标面板
 
-    private func stationPanel(logoSize: CGFloat) -> some View {
+    @ViewBuilder
+    private func stationPanel(logoSize: CGFloat, compact: Bool) -> some View {
+        if compact {
+            // 小窗横排台标：logo 左、台名/状态右，不占字幕高度。
+            HStack(alignment: .center, spacing: 14) {
+                StationBadge(theme: stationTheme,
+                             isActive: viewModel.isRecognizing, size: logoSize)
+                    .id(viewModel.stationName ?? "none")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(viewModel.stationNameZH
+                         ?? viewModel.stationNameEN ?? "尚未识别到电台")
+                        .font(.headline.bold())
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    if let en = viewModel.stationNameEN, viewModel.stationNameZH != nil {
+                        Text(en)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    StatusPill(text: viewModel.statusText,
+                               isActive: viewModel.isRecognizing, isLocked: isLocked)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.spring(response: 0.45, dampingFraction: 0.82),
+                       value: viewModel.stationName)
+        } else {
+            stationPanelVertical(logoSize: logoSize)
+        }
+    }
+
+    private func stationPanelVertical(logoSize: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             StationBadge(theme: stationTheme, isActive: viewModel.isRecognizing, size: logoSize)
                 .id(viewModel.stationName ?? "none")
@@ -339,211 +422,169 @@ struct ContentView: View {
 
     // MARK: - 右侧字幕
 
-    private func subtitlePanel(alignment: HorizontalAlignment) -> some View {
-        VStack(alignment: alignment, spacing: 26) {
-            // 说话人胶囊（字幕上方）：警用对讲库内说话人多为
-            // Central/heli dispatch（显示「调度员」），个别行 speaker
-            // 为空时按调度员兜底，保证警察对讲始终有说话人标识。
-            if !focusMode, let speaker = displaySpeaker, !speaker.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.wave.2.fill").font(.caption)
-                    if let zh = SpeakerNames.chineseName(for: speaker) {
-                        Text(zh).font(.subheadline.weight(.bold))
-                        Text(speaker).font(.caption.weight(.semibold)).opacity(0.8)
-                    } else {
-                        Text(speaker).font(.subheadline.weight(.bold))
-                    }
-                }
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.22)))
-                .transition(.opacity)
-            }
-
-            if !focusMode, let previousLine = viewModel.previousLine {
-                subtitleText(for: previousLine, isCurrent: false, alignment: alignment)
-            }
-
-            if let currentLine = viewModel.currentLine {
-                subtitleText(for: currentLine, isCurrent: true, alignment: alignment)
-                    .id(currentLine.id)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .move(edge: .top).combined(with: .opacity)
-                    ))
-            } else {
-                VStack(alignment: alignment, spacing: 12) {
-                    Image(systemName: viewModel.isRecognizing ? "ear" : "radio")
-                        .font(.system(size: 44, weight: .light))
-                        .foregroundColor(.white.opacity(0.9))
-                    Text(viewModel.isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
-                        .font(.system(size: settings.fontSize * 0.9, weight: .bold))
-                        .foregroundColor(.white)
-                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
-                        .font(.subheadline)
-                        .foregroundColor(.white.opacity(0.75))
-                }
-            }
-
-            if !focusMode, let nextLine = viewModel.nextLine {
-                subtitleText(for: nextLine, isCurrent: false, alignment: alignment)
-            }
-        }
-        .animation(.easeInOut(duration: 0.35), value: viewModel.currentLine?.id)
-        .animation(.easeInOut(duration: 0.3), value: viewModel.currentLine?.speaker)
-    }
-
-    @ViewBuilder
-    private func subtitleText(for line: SubtitleLine, isCurrent: Bool,
-                              alignment: HorizontalAlignment) -> some View {
-        let scale: Double = isCurrent ? 1.0 : 0.62
-        let textAlignment: TextAlignment = alignment == .center ? .center : .leading
-        VStack(alignment: alignment, spacing: isCurrent ? 8 : 4) {
-            // 中文为主：大字加粗；英文次级在下。
-            if settings.languageMode != .englishOnly, !line.textZH.isEmpty {
-                Text(line.textZH)
-                    .font(.system(
-                        size: settings.fontSize * 1.10 * scale,
-                        weight: isCurrent ? .bold : .regular
-                    ))
-                    .lineSpacing(settings.fontSize * scale * 0.20)
-                    .multilineTextAlignment(textAlignment)
-                    .foregroundColor(.white)
-                    .shadow(color: .black.opacity(isCurrent ? 0.25 : 0), radius: 3, y: 1)
-            }
-            if settings.languageMode != .chineseOnly, !line.textEN.isEmpty {
-                Text(line.textEN)
-                    .font(.system(
-                        size: settings.fontSize * 0.82 * scale,
-                        weight: isCurrent ? .semibold : .regular,
-                        design: .rounded
-                    ))
-                    .lineSpacing(settings.fontSize * scale * 0.16)
-                    .multilineTextAlignment(textAlignment)
-                    .foregroundColor(.white.opacity(isCurrent ? 0.88 : 0.8))
-            }
-        }
-        .opacity(isCurrent ? 1.0 : 0.42)
-        .lineLimit(isCurrent ? nil : 2)
-        .clipped()
+    private func subtitlePanel(alignment: HorizontalAlignment, size: CGSize) -> some View {
+        // Equatable 子视图：麦克风电平每 0.15s 刷新时，
+        // 字幕内容没变就不重绘，滚动动画不被打断（流畅度优化）。
+        SubtitlePanelView(
+            previousLine: viewModel.previousLine,
+            currentLine: viewModel.currentLine,
+            nextLine: viewModel.nextLine,
+            speaker: displaySpeaker,
+            fontSize: effectiveFontSize(for: size),
+            languageMode: settings.languageMode,
+            focusMode: focusMode,
+            centered: alignment == .center,
+            isRecognizing: viewModel.isRecognizing,
+            compactHeight: size.height < 560)
+        .equatable()
     }
 
     // MARK: - 二级菜单
 
-    private var secondaryMenu: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 18) {
-                Button {
-                    viewModel.toggleRecognition()
-                } label: {
-                    Label(
-                        viewModel.isRecognizing ? "停止识别" : "开始识别",
-                        systemImage: viewModel.isRecognizing ? "stop.fill" : "mic.fill"
-                    )
-                    .font(.headline.bold())
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 13)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(viewModel.isRecognizing
-                                  ? AnyShapeStyle(LinearGradient(
-                                        colors: [Color.red, VicePalette.sunsetOrange],
-                                        startPoint: .leading, endPoint: .trailing))
-                                  : AnyShapeStyle(VicePalette.brandGradient))
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // 麦克风电平
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "mic.fill")
-                            .foregroundColor(viewModel.isRecognizing ? VicePalette.bayCyan : .secondary)
-                        Text(viewModel.isRecognizing ? "麦克风电平" : "未采集")
-                            .font(.footnote.weight(.medium))
-                        Text("\(Int(viewModel.inputLevel * 100))%")
-                            .font(.footnote.monospacedDigit())
-                    }
-                    .foregroundColor(.white.opacity(0.9))
-                    SegmentedLevelMeter(level: Double(viewModel.inputLevel), height: 10)
-                        .frame(width: 180)
-                }
-
-                Spacer()
-
-                menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
-                menuLink(icon: "waveform.path.ecg", label: "诊断") {
-                    DiagnosticsView(log: viewModel.diagnosticLog)
-                }
-                menuLink(icon: "gearshape", label: "设置") { SettingsView() }
-            }
-
-            HStack(spacing: 18) {
+    private func secondaryMenu(size: CGSize) -> some View {
+        let compact = size.width < 760
+        return VStack(spacing: compact ? 12 : 14) {
+            if compact {
+                // 小窗堆叠：每行只放得下的内容，按钮不挤出屏幕。
                 HStack(spacing: 10) {
-                    Image(systemName: "textformat.size.smaller")
-                        .foregroundColor(.white.opacity(0.8))
-                    Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
-                        .tint(settings.accentTheme.color)
-                        .frame(width: 220)
-                    Image(systemName: "textformat.size.larger")
-                        .foregroundColor(.white.opacity(0.8))
-                    Text("\(Int(settings.fontSize))")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundColor(.white)
-                        .frame(width: 34, alignment: .trailing)
-                }
-
-                Picker("深浅色", selection: $settings.appearance) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                    startButton(compact: true)
+                    Spacer(minLength: 0)
+                    menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
+                    menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                        DiagnosticsView(log: viewModel.diagnosticLog)
                     }
+                    menuLink(icon: "gearshape", label: "设置") { SettingsView() }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-
-                HStack(spacing: 10) {
-                    ForEach(AccentTheme.allCases) { theme in
-                        Button {
-                            settings.accentTheme = theme
-                        } label: {
-                            Circle()
-                                .fill(theme.color)
-                                .frame(width: 28, height: 28)
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        Color.white.opacity(
-                                            settings.accentTheme == theme ? 0.95 : 0.3),
-                                        lineWidth: 2)
-                                )
-                                .overlay {
-                                    if settings.accentTheme == theme {
-                                        Image(systemName: "checkmark")
-                                            .font(.caption.bold())
-                                            .foregroundColor(.white)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("主题色 \(theme.displayName)")
-                    }
+                levelMeterRow
+                fontSliderRow(compact: true)
+                HStack(spacing: 12) {
+                    appearancePicker(width: 168)
+                    Spacer(minLength: 0)
+                    themeCircles(diameter: 24)
                 }
-
-                Spacer()
                 matchMetaRow
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 18) {
+                    startButton(compact: false)
+                    levelMeterRow
+                    Spacer()
+                    menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
+                    menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                        DiagnosticsView(log: viewModel.diagnosticLog)
+                    }
+                    menuLink(icon: "gearshape", label: "设置") { SettingsView() }
+                }
+                HStack(spacing: 18) {
+                    fontSliderRow(compact: false)
+                    appearancePicker(width: 210)
+                    themeCircles(diameter: 28)
+                    Spacer()
+                    matchMetaRow
+                }
             }
         }
-        .padding(18)
+        .padding(compact ? 14 : 18)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(.ultraThinMaterial)
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
-                )
-        )
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)))
         .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
+    }
+
+    private func startButton(compact: Bool) -> some View {
+        Button {
+            viewModel.toggleRecognition()
+        } label: {
+            Label(viewModel.isRecognizing ? "停止识别" : "开始识别",
+                  systemImage: viewModel.isRecognizing ? "stop.fill" : "mic.fill")
+                .font(compact ? .subheadline.bold() : .headline.bold())
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .padding(.horizontal, compact ? 16 : 26)
+                .padding(.vertical, compact ? 11 : 13)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(viewModel.isRecognizing
+                              ? AnyShapeStyle(LinearGradient(
+                                    colors: [Color.red, VicePalette.sunsetOrange],
+                                    startPoint: .leading, endPoint: .trailing))
+                              : AnyShapeStyle(VicePalette.brandGradient)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var levelMeterRow: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "mic.fill")
+                    .foregroundColor(viewModel.isRecognizing ? VicePalette.bayCyan : .secondary)
+                Text(viewModel.isRecognizing ? "麦克风电平" : "未采集")
+                    .font(.footnote.weight(.medium))
+                Text("\(Int(viewModel.inputLevel * 100))%")
+                    .font(.footnote.monospacedDigit())
+            }
+            .foregroundColor(.white.opacity(0.9))
+            SegmentedLevelMeter(level: Double(viewModel.inputLevel), height: 10)
+                .frame(maxWidth: 180)
+        }
+    }
+
+    private func fontSliderRow(compact: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "textformat.size.smaller")
+                .foregroundColor(.white.opacity(0.8))
+            Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
+                .tint(settings.accentTheme.color)
+                .frame(width: compact ? nil : 220)
+                .frame(maxWidth: compact ? .infinity : nil)
+            Image(systemName: "textformat.size.larger")
+                .foregroundColor(.white.opacity(0.8))
+            Text("\(Int(settings.fontSize))")
+                .font(.subheadline.monospacedDigit())
+                .foregroundColor(.white)
+                .frame(width: 34, alignment: .trailing)
+        }
+    }
+
+    private func appearancePicker(width: CGFloat) -> some View {
+        Picker("深浅色", selection: $settings.appearance) {
+            ForEach(AppearanceMode.allCases) { mode in
+                Text(mode.displayName).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: width)
+    }
+
+    private func themeCircles(diameter: CGFloat) -> some View {
+        HStack(spacing: 10) {
+            ForEach(AccentTheme.allCases) { theme in
+                Button {
+                    settings.accentTheme = theme
+                } label: {
+                    Circle()
+                        .fill(theme.color)
+                        .frame(width: diameter, height: diameter)
+                        .overlay(
+                            Circle().strokeBorder(
+                                Color.white.opacity(
+                                    settings.accentTheme == theme ? 0.95 : 0.3),
+                                lineWidth: 2))
+                        .overlay {
+                            if settings.accentTheme == theme {
+                                Image(systemName: "checkmark")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("主题色 \(theme.displayName)")
+            }
+        }
     }
 
     private func menuLink<Destination: View>(
@@ -589,6 +630,8 @@ struct ContentView: View {
         }
         .font(.footnote.weight(.medium).monospacedDigit())
         .foregroundColor(.white.opacity(0.85))
+        .lineLimit(1)
+        .minimumScaleFactor(0.65)
     }
 
     private static func formatTime(_ seconds: Double) -> String {
@@ -596,6 +639,152 @@ struct ContentView: View {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
+
+// MARK: - 背景（Equatable：电平刷新不重绘渐变）
+
+private struct ImmersiveBackgroundView: View, Equatable {
+    let colors: [Color]
+    let focusMode: Bool
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: colors,
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            if !focusMode {
+                Color.black.opacity(0.28)
+                RadialGradient(
+                    colors: [Color.white.opacity(0.16), .clear],
+                    center: .topLeading, startRadius: 0, endRadius: 640)
+            }
+        }
+    }
+}
+
+// MARK: - 字幕面板（Equatable + 平滑滚动）
+
+/// 前/当前/后三行字幕。行切换用弹簧上移+渐隐，
+/// 前后行预留最小高度避免布局跳动；内容不变时父视图刷新不重绘本面板。
+private struct SubtitlePanelView: View, Equatable {
+    let previousLine: SubtitleLine?
+    let currentLine: SubtitleLine?
+    let nextLine: SubtitleLine?
+    let speaker: String?
+    let fontSize: Double
+    let languageMode: SubtitleLanguageMode
+    let focusMode: Bool
+    let centered: Bool
+    let isRecognizing: Bool
+    let compactHeight: Bool
+
+    private var alignment: HorizontalAlignment { centered ? .center : .leading }
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: compactHeight ? 14 : 24) {
+            if !focusMode, let speaker, !speaker.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.wave.2.fill").font(.caption)
+                    if let zh = SpeakerNames.chineseName(for: speaker) {
+                        Text(zh).font(.subheadline.weight(.bold))
+                        Text(speaker).font(.caption.weight(.semibold)).opacity(0.8)
+                    } else {
+                        Text(speaker).font(.subheadline.weight(.bold))
+                    }
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.22)))
+                .transition(.opacity)
+            }
+
+            // 前后行在小高度窗口隐藏，保当前行完整显示不裁切。
+            if !focusMode, !compactHeight {
+                Group {
+                    if let previousLine {
+                        subtitleText(for: previousLine, isCurrent: false)
+                            .id(previousLine.id)
+                            .transition(.opacity)
+                    } else {
+                        Color.clear.frame(height: fontSize * 1.15)
+                    }
+                }
+                .frame(minHeight: fontSize * 1.15, alignment: .bottom)
+            }
+
+            if let currentLine {
+                subtitleText(for: currentLine, isCurrent: true)
+                    .id(currentLine.id)
+                    .transition(.asymmetric(
+                        insertion: .offset(y: 26).combined(with: .opacity),
+                        removal: .offset(y: -26).combined(with: .opacity)))
+            } else {
+                VStack(alignment: alignment, spacing: 12) {
+                    Image(systemName: isRecognizing ? "ear" : "radio")
+                        .font(.system(size: compactHeight ? 32 : 44, weight: .light))
+                        .foregroundColor(.white.opacity(0.9))
+                    Text(isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
+                        .font(.system(size: fontSize * 0.9, weight: .bold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(centered ? .center : .leading)
+                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.75))
+                        .multilineTextAlignment(centered ? .center : .leading)
+                }
+                .transition(.opacity)
+            }
+
+            if !focusMode, !compactHeight {
+                Group {
+                    if let nextLine {
+                        subtitleText(for: nextLine, isCurrent: false)
+                            .id(nextLine.id)
+                            .transition(.opacity)
+                    } else {
+                        Color.clear.frame(height: fontSize * 1.15)
+                    }
+                }
+                .frame(minHeight: fontSize * 1.15, alignment: .top)
+            }
+        }
+        // 弹簧滚动：新行从下方滑入、旧行上移淡出，不硬切。
+        .animation(.spring(response: 0.48, dampingFraction: 0.92),
+                   value: currentLine?.id)
+        .animation(.easeInOut(duration: 0.3), value: speaker)
+        .animation(.easeInOut(duration: 0.3), value: fontSize)
+    }
+
+    @ViewBuilder
+    private func subtitleText(for line: SubtitleLine, isCurrent: Bool) -> some View {
+        let scale: Double = isCurrent ? 1.0 : 0.62
+        let textAlignment: TextAlignment = centered ? .center : .leading
+        VStack(alignment: alignment, spacing: isCurrent ? 8 : 4) {
+            if languageMode != .englishOnly, !line.textZH.isEmpty {
+                Text(line.textZH)
+                    .font(.system(size: fontSize * 1.10 * scale,
+                                  weight: isCurrent ? .bold : .regular))
+                    .lineSpacing(fontSize * scale * 0.20)
+                    .multilineTextAlignment(textAlignment)
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(isCurrent ? 0.25 : 0), radius: 3, y: 1)
+            }
+            if languageMode != .chineseOnly, !line.textEN.isEmpty {
+                Text(line.textEN)
+                    .font(.system(size: fontSize * 0.82 * scale,
+                                  weight: isCurrent ? .semibold : .regular,
+                                  design: .rounded))
+                    .lineSpacing(fontSize * scale * 0.16)
+                    .multilineTextAlignment(textAlignment)
+                    .foregroundColor(.white.opacity(isCurrent ? 0.88 : 0.8))
+            }
+        }
+        .opacity(isCurrent ? 1.0 : 0.42)
+        .lineLimit(isCurrent ? nil : 2)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+    }
+}
+
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {

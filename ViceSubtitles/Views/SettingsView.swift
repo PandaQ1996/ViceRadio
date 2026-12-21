@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var viewModel: SubtitleViewModel
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
+    @State private var showOnboarding = false
 
     var body: some View {
         Form {
@@ -143,6 +144,11 @@ struct SettingsView: View {
                 Text("隐藏功能栏、专注模式、资源包下载等操作说明。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
+                Button {
+                    showOnboarding = true
+                } label: {
+                    Label("重看首次使用引导", systemImage: "sparkles")
+                }
             }
 
             Section("关于") {
@@ -159,6 +165,9 @@ struct SettingsView: View {
         .tint(settings.accentTheme.color)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showOnboarding) {
+            OnboardingView()
+        }
     }
 }
 
