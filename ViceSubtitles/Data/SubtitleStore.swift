@@ -329,6 +329,9 @@ final class SubtitleStore {
         // 包内歌名为中文「敢爱敢做 — GEORGE LAM」，两种 slug 都收。
         "敢爱敢做": ["Kaleidoscope FM"],
         "gan_ai_gan_zuo": ["Kaleidoscope FM"],
+        // 0.1.19 真机日志补：Radio On-U 两首未映射导致电台闪烁未知。
+        "frontline_dub": ["Radio On-U"],
+        "caught_you_in_a_lie": ["Radio On-U"],
     ]
 
     /// 后台预热歌曲→电台映射：首次构建要扫 radio speech 3417 行，

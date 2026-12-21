@@ -14,6 +14,8 @@ struct DiagnosticsView: View {
     @State private var showFeedback = false
     @State private var symptom = ""
     @State private var showMailComposer = false
+    @State private var mailBody = ""
+    @State private var pendingMail = false
     @State private var showNoMailAlert = false
 
     init(log: DiagnosticLog) {
@@ -38,12 +40,14 @@ struct DiagnosticsView: View {
                 ActivityView(items: [exportURL])
             }
         }
-        .sheet(isPresented: $showFeedback) { feedbackSheet }
+        .sheet(isPresented: $showFeedback, onDismiss: {
+            if pendingMail { pendingMail = false; showMailComposer = true }
+        }) { feedbackSheet }
         .sheet(isPresented: $showMailComposer) {
             MailComposerView(
                 recipient: "pandaq@muse.ai",
                 subject: "Vice Video 问题反馈",
-                body: log.feedbackMailBody(symptom: symptom),
+                body: mailBody,
                 attachmentURL: log.exportFileURL())
         }
         .alert("未设置邮件账户", isPresented: $showNoMailAlert) {
@@ -292,12 +296,14 @@ extension DiagnosticsView {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("写邮件") {
-                        showFeedback = false
+                        // 先快照症状再关表单：同一视图双 sheet 同帧切换会丢正文。
+                        mailBody = log.feedbackMailBody(symptom: symptom)
                         if MFMailComposeViewController.canSendMail() {
-                            showMailComposer = true
+                            pendingMail = true
                         } else {
                             showNoMailAlert = true
                         }
+                        showFeedback = false
                     }
                 }
             }
