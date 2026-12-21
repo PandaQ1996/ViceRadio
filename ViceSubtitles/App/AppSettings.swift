@@ -162,6 +162,7 @@ final class AppSettings: ObservableObject {
         static let backgroundMode = "settings.backgroundMode"
         static let backgroundPreset = "settings.backgroundPreset"
         static let customBackgroundHex = "settings.customBackgroundHex"
+        static let hasSeenOnboarding = "settings.hasSeenOnboarding"
     }
 
     /// 字幕字号（英文行基准，中文行按比例缩放）。范围见 fontSizeRange。
@@ -197,6 +198,11 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// 首次使用引导是否已看过（首次启动弹一次，设置里可重看）。
+    @Published var hasSeenOnboarding: Bool {
+        didSet { UserDefaults.standard.set(hasSeenOnboarding, forKey: Keys.hasSeenOnboarding) }
+    }
+
     static let fontSizeRange: ClosedRange<Double> = 18...56
 
     init() {
@@ -213,5 +219,6 @@ final class AppSettings: ObservableObject {
         customBackgroundColor = Color(
             hexString: defaults.string(forKey: Keys.customBackgroundHex) ?? "")
             ?? Color(red: 0.16, green: 0.04, blue: 0.28)
+        hasSeenOnboarding = defaults.bool(forKey: Keys.hasSeenOnboarding)
     }
 }
