@@ -126,6 +126,16 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section("麦克风模式（识别慢/漏认先看这里）") {
+                Label("选「宽谱」，不要选「语音隔离」", systemImage: "mic.fill")
+                Text("开始识别后，从屏幕右上角下滑打开控制中心，点「麦克风模式」，选「宽谱（Wide Spectrum）」。语音隔离会把电视/音箱的声音当背景噪声压掉，是识别慢、经常丢失的常见原因；本版已声明通话类采集，识别中控制中心应可选；若仍显示不可用请发诊断日志。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Text("摆放：iPad 尽量靠近电视/音箱、麦克风不要被遮挡，音量开到诊断页电平约 -20～-12 dB。电平长期低于 -25 dB 时先调大音量或拉近距离，再考虑其它设置。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("资源包") {
                 NavigationLink {
                     ResourcePackView()
@@ -197,6 +207,7 @@ struct GuideView: View {
             Section("开始识别") {
                 guideRow("mic.fill", "点右下角「开始」或底部功能栏「开始识别」，把 iPad 放在电视/音箱旁，音量适中即可；识别到电台后字幕自动同步显示。")
                 guideRow("cpu", "首次使用先在设置里把引擎切到「C++ 指纹引擎」，并下载基础资源包；Mock 引擎只是演示界面。")
+                guideRow("mic.fill", "麦克风模式选「宽谱」：开始识别后从右上角下滑打开控制中心→麦克风模式→宽谱。语音隔离会压掉电视声音，导致识别慢/漏认；电平保持约 -20～-12 dB（诊断页可看）。")
             }
 
             Section("功能栏与专注模式") {

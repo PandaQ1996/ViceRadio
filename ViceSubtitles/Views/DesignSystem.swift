@@ -73,11 +73,24 @@ enum VicePalette {
 
 /// 电台主题：由台名稳定哈希选色板 + 生成台标缩写。
 struct StationTheme {
+    /// 背景渐变两端（方案 2：取游戏图标底色，见 stationPalettes 审计表）。
     let primary: Color
     let secondary: Color
     let monogram: String
     /// 游戏内真实台标 asset 名（Assets.xcassets station-*），无匹配为 nil 走字母徽章。
     var logoAsset: String? = nil
+    /// 背景为浅底（白/黄/橙等图标底色）时为 true，正文改深字保证对比度。
+    var isLightBackground: Bool = false
+    /// 点播节目整幅方形图（非透明台标）：显示时边缘渐隐融入背景，
+    /// 与电台透明台标统一为「主体浮在背景上」，不贴硬边方块。
+    var isShowArtwork: Bool = false
+
+    /// 主场景正文色：浅底深字、深底白字（逐台对比度审计见 stationPalettes）。
+    var foreground: Color {
+        isLightBackground
+            ? Color(red: 0.08, green: 0.08, blue: 0.10)
+            : .white
+    }
 
     private static let logoKeywords: [(String, String)] = [
         ("afrobank", "afrobank-fm"), ("back country", "back-country-radio"),
@@ -102,46 +115,93 @@ struct StationTheme {
     ]
 
 
-    /// 每电台专属主题色（V4）：取 logo 主色做深色渐变，
-    /// 参考 ViceFrequency（Vice City FM 深蓝、La Ola 酒红、
-    /// On-U 红黄绿、Back Country 深紫、Stockyard 深青、LJR 金棕）。
-    private static let stationPalettes: [String: (Color, Color)] = [
-        "afrobank-fm": (Color(red: 0.20, green: 0.10, blue: 0.04), Color(red: 0.36, green: 0.22, blue: 0.05)),
-        "back-country-radio": (Color(red: 0.10, green: 0.07, blue: 0.24), Color(red: 0.20, green: 0.12, blue: 0.36)),
-        "circoloco-records-radio": (Color(red: 0.28, green: 0.03, blue: 0.05), Color(red: 0.45, green: 0.06, blue: 0.08)),
-        "cocoteo-fm": (Color(red: 0.24, green: 0.10, blue: 0.03), Color(red: 0.40, green: 0.18, blue: 0.06)),
-        "dirty-south-classics": (Color(red: 0.16, green: 0.14, blue: 0.08), Color(red: 0.30, green: 0.24, blue: 0.12)),
-        "emotion-98-3": (Color(red: 0.30, green: 0.04, blue: 0.12), Color(red: 0.48, green: 0.08, blue: 0.20)),
-        "flash-fm": (Color(red: 0.34, green: 0.08, blue: 0.24), Color(red: 0.52, green: 0.14, blue: 0.36)),
-        "gloriana-blues-radio": (Color(red: 0.04, green: 0.16, blue: 0.28), Color(red: 0.08, green: 0.28, blue: 0.42)),
-        "honey-fm": (Color(red: 0.30, green: 0.16, blue: 0.03), Color(red: 0.48, green: 0.28, blue: 0.06)),
-        "kaleidoscope-fm": (Color(red: 0.18, green: 0.14, blue: 0.04), Color(red: 0.34, green: 0.26, blue: 0.08)),
-        "leonida-jazz-radio": (Color(red: 0.16, green: 0.10, blue: 0.04), Color(red: 0.34, green: 0.22, blue: 0.07)),
-        "liquid-city": (Color(red: 0.30, green: 0.16, blue: 0.03), Color(red: 0.48, green: 0.28, blue: 0.06)),
-        "radio-la-ola": (Color(red: 0.32, green: 0.05, blue: 0.16), Color(red: 0.50, green: 0.10, blue: 0.26)),
-        "radio-on-u": (Color(red: 0.30, green: 0.12, blue: 0.03), Color(red: 0.10, green: 0.30, blue: 0.14)),
-        "stockyard-fm": (Color(red: 0.04, green: 0.18, blue: 0.24), Color(red: 0.07, green: 0.30, blue: 0.38)),
-        "symphony-fm": (Color(red: 0.24, green: 0.04, blue: 0.10), Color(red: 0.40, green: 0.08, blue: 0.16)),
-        "the-chamber-106-6": (Color(red: 0.26, green: 0.03, blue: 0.06), Color(red: 0.44, green: 0.06, blue: 0.10)),
-        "the-vault-radio": (Color(red: 0.30, green: 0.04, blue: 0.26), Color(red: 0.48, green: 0.08, blue: 0.42)),
-        "the-wipe": (Color(red: 0.03, green: 0.18, blue: 0.26), Color(red: 0.06, green: 0.30, blue: 0.40)),
-        "v-rock": (Color(red: 0.28, green: 0.06, blue: 0.05), Color(red: 0.46, green: 0.12, blue: 0.08)),
-        "vcrr": (Color(red: 0.28, green: 0.20, blue: 0.03), Color(red: 0.46, green: 0.34, blue: 0.06)),
-        "vice-city-fm": (Color(red: 0.06, green: 0.10, blue: 0.34), Color(red: 0.30, green: 0.08, blue: 0.36)),
-        // 警察对讲：VCPD 警徽蓝（白/蓝涂装），深蓝渐变衬透明警徽，
-        // 与电台图标同为透明底 + 主题色辉光呈现。
-        "vice-city-police": (Color(red: 0.03, green: 0.10, blue: 0.28), Color(red: 0.08, green: 0.22, blue: 0.45)),
-        "wktt": (Color(red: 0.32, green: 0.10, blue: 0.03), Color(red: 0.50, green: 0.18, blue: 0.06)),
-        "worldwide-fm": (Color(red: 0.16, green: 0.05, blue: 0.30), Color(red: 0.28, green: 0.10, blue: 0.46)),
+    /// 每电台背景（0.1.11 方案 2：取游戏图标底色）。
+    ///
+    /// 审计方法：StationLogos 里的台标 PNG 多为透明底抠图，游戏内
+    /// 底色不在图内；全球 FM 橙底、交响乐 FM 白底、葛洛丽亚纳黄底、
+    /// 大围栏白底为 PandaQ 给定的实测底色，其余电台按台标墨色反推
+    /// 底色明暗（深墨配浅底、亮墨/白字配深底）并取台标邻近色相，
+    /// 逐台核算正文对比度：主字 ≥6.3:1、次字（0.78 不透明）≥4.6:1
+    /// （最低为全球 FM 橙底深字，其余均 ≥10:1）。拿到游戏内电台轮盘
+    /// 截图后可逐台把推定底色换成实测底色，只改本表数值即可。
+    /// 元组第三项 = 是否浅底（true 时正文用深字，见 foreground）。
+    private static let stationPalettes: [String: (Color, Color, Bool)] = [
+        // 深棕墨 + 红黄绿条 → 暖砂浅底
+        "afrobank-fm": (Color(red: 0.96, green: 0.88, blue: 0.66), Color(red: 0.93, green: 0.78, blue: 0.45), true),
+        // 自带蓝红白徽章 → 深海军蓝衬托
+        "back-country-radio": (Color(red: 0.07, green: 0.10, blue: 0.30), Color(red: 0.12, green: 0.16, blue: 0.42), false),
+        // 纯红墨 → 白底（红对白对比优于红对黑）
+        "circoloco-records-radio": (Color(red: 1.00, green: 1.00, blue: 1.00), Color(red: 1.00, green: 0.93, blue: 0.92), true),
+        // 粉白字 + 棕椰子 → 深梅棕底衬粉字
+        "cocoteo-fm": (Color(red: 0.16, green: 0.07, blue: 0.10), Color(red: 0.26, green: 0.11, blue: 0.14), false),
+        // 白字黑描边 → 深炭紫底
+        "dirty-south-classics": (Color(red: 0.10, green: 0.08, blue: 0.14), Color(red: 0.18, green: 0.13, blue: 0.20), false),
+        // 黑字 + 红心 → 暖白底
+        "emotion-98-3": (Color(red: 0.99, green: 0.95, blue: 0.94), Color(red: 0.97, green: 0.88, blue: 0.88), true),
+        // 渐变字黑描边 + 黑 FM → 淡紫白底（深底会吞黑描边/FM）
+        "flash-fm": (Color(red: 0.97, green: 0.94, blue: 1.00), Color(red: 0.92, green: 0.86, blue: 0.99), true),
+        // 葛洛丽亚纳：黄底（给定），蓝圆标在黄底上最跳
+        "gloriana-blues-radio": (Color(red: 1.00, green: 0.82, blue: 0.10), Color(red: 0.98, green: 0.72, blue: 0.06), true),
+        // 橙色蜂蜜字 → 深棕底
+        "honey-fm": (Color(red: 0.14, green: 0.07, blue: 0.02), Color(red: 0.24, green: 0.12, blue: 0.03), false),
+        // 黄字黑底纹 → 近黑暖底
+        "kaleidoscope-fm": (Color(red: 0.08, green: 0.07, blue: 0.05), Color(red: 0.16, green: 0.13, blue: 0.07), false),
+        // 蓝黄白标 → 深青蓝底（压暗避免与蓝色 L 块糊在一起）
+        "leonida-jazz-radio": (Color(red: 0.02, green: 0.08, blue: 0.18), Color(red: 0.04, green: 0.16, blue: 0.30), false),
+        // 粉字白描边 → 深靛紫底
+        "radio-la-ola": (Color(red: 0.08, green: 0.06, blue: 0.24), Color(red: 0.16, green: 0.05, blue: 0.30), false),
+        // 自带红黄绿圆徽 → 深绿黑底
+        "radio-on-u": (Color(red: 0.05, green: 0.08, blue: 0.05), Color(red: 0.10, green: 0.14, blue: 0.08), false),
+        // 大围栏：白底（给定），黑/青墨
+        "stockyard-fm": (Color(red: 1.00, green: 1.00, blue: 1.00), Color(red: 0.93, green: 0.96, blue: 0.98), true),
+        // 交响乐：白底（给定），黑字 + 酒红 FM 块
+        "symphony-fm": (Color(red: 1.00, green: 1.00, blue: 1.00), Color(red: 0.96, green: 0.94, blue: 0.95), true),
+        // 红色哥特字 → 近黑底（金属台气质，红字大字可读）
+        "the-chamber-106-6": (Color(red: 0.06, green: 0.03, blue: 0.04), Color(red: 0.12, green: 0.04, blue: 0.06), false),
+        // 整幅粉橙图（方形不透明）→ 深品红底 + 边缘渐隐融入
+        "the-vault-radio": (Color(red: 0.32, green: 0.02, blue: 0.22), Color(red: 0.45, green: 0.05, blue: 0.28), false),
+        // 蓝字 + 橙波浪 → 浅天蓝白底（深蓝底会吞蓝字）
+        "the-wipe": (Color(red: 0.94, green: 0.98, blue: 1.00), Color(red: 0.84, green: 0.93, blue: 0.99), true),
+        // 白 ROCK + 红黑三角 → 深红黑底
+        "v-rock": (Color(red: 0.09, green: 0.05, blue: 0.06), Color(red: 0.17, green: 0.07, blue: 0.08), false),
+        // 纯黄字 → 近黑底
+        "vcrr": (Color(red: 0.07, green: 0.06, blue: 0.02), Color(red: 0.14, green: 0.11, blue: 0.03), false),
+        // 彩虹渐变字 + 白 FM → 深海军蓝紫底
+        "vice-city-fm": (Color(red: 0.04, green: 0.07, blue: 0.26), Color(red: 0.14, green: 0.05, blue: 0.32), false),
+        // 警察对讲：VCPD 警徽蓝深底衬银色警徽（各机构共用）。
+        "vice-city-police": (Color(red: 0.03, green: 0.10, blue: 0.28), Color(red: 0.06, green: 0.18, blue: 0.42), false),
+        // 白鹰 + 红字 → 深海军蓝底
+        "wktt": (Color(red: 0.04, green: 0.08, blue: 0.22), Color(red: 0.07, green: 0.14, blue: 0.36), false),
+        // 全球 FM：橙底（给定），紫墨；橙底白字仅约 2.6:1，故深字
+        "worldwide-fm": (Color(red: 0.98, green: 0.55, blue: 0.08), Color(red: 0.95, green: 0.45, blue: 0.05), true),
+        // MARK: 点播节目（整幅图，底色取图面主色深/浅端，边缘渐隐融入）
+        "drunk-kings": (Color(red: 0.05, green: 0.03, blue: 0.10), Color(red: 0.10, green: 0.06, blue: 0.18), false),
+        "final-act": (Color(red: 0.03, green: 0.05, blue: 0.12), Color(red: 0.06, green: 0.10, blue: 0.20), false),
+        "fuck-marry-murder": (Color(red: 1.00, green: 0.96, blue: 0.98), Color(red: 0.98, green: 0.90, blue: 0.95), true),
+        // liquid-city 图与 honey-fm 为同一张透明图（疑似错图，待核资源），
+        // 暂按蜂蜜字处理：深棕底、透明主体，与电台同呈现。
+        "liquid-city": (Color(red: 0.14, green: 0.07, blue: 0.02), Color(red: 0.24, green: 0.12, blue: 0.03), false),
+        "the-safe-trap": (Color(red: 0.05, green: 0.16, blue: 0.12), Color(red: 0.08, green: 0.24, blue: 0.16), false),
+        "the-sniper-of-la-perle": (Color(red: 0.06, green: 0.03, blue: 0.05), Color(red: 0.12, green: 0.05, blue: 0.08), false),
+        "vice-city-true-stories": (Color(red: 0.98, green: 0.96, blue: 1.00), Color(red: 0.93, green: 0.90, blue: 0.99), true),
     ]
 
-    private static let palettes: [(Color, Color)] = [
-        (VicePalette.neonPink, VicePalette.sunsetOrange),
-        (VicePalette.bayCyan, VicePalette.nightPurple),
-        (VicePalette.nightPurple, VicePalette.neonPink),
-        (VicePalette.sunsetOrange, VicePalette.gold),
-        (VicePalette.palmGreen, VicePalette.bayCyan),
-        (VicePalette.gold, VicePalette.neonPink)
+    /// 整幅方形图（不透明、无透明主体）的节目/电台图：显示时边缘渐隐。
+    /// 其余台标均为透明底抠图，直接浮在背景上（已逐张核对 alpha）。
+    private static let showArtworkAssets: Set<String> = [
+        "the-vault-radio", "drunk-kings", "final-act",
+        "fuck-marry-murder", "the-safe-trap",
+        "the-sniper-of-la-perle", "vice-city-true-stories",
+    ]
+
+    /// 未知电台兜底色板：霓虹色相压暗到白字可读（原亮色板白字对比不足）。
+    private static let palettes: [(Color, Color, Bool)] = [
+        (Color(red: 0.30, green: 0.04, blue: 0.16), Color(red: 0.38, green: 0.14, blue: 0.04), false),
+        (Color(red: 0.02, green: 0.20, blue: 0.24), Color(red: 0.16, green: 0.10, blue: 0.34), false),
+        (Color(red: 0.18, green: 0.10, blue: 0.34), Color(red: 0.34, green: 0.06, blue: 0.20), false),
+        (Color(red: 0.34, green: 0.16, blue: 0.03), Color(red: 0.36, green: 0.24, blue: 0.04), false),
+        (Color(red: 0.04, green: 0.24, blue: 0.14), Color(red: 0.02, green: 0.22, blue: 0.26), false),
+        (Color(red: 0.32, green: 0.22, blue: 0.03), Color(red: 0.36, green: 0.06, blue: 0.18), false)
     ]
 
     static func make(stationName: String?, library: LibraryKind?,
@@ -164,13 +224,16 @@ struct StationTheme {
             ? stationPalettes["vice-city-police"]
             : logoAsset.flatMap { stationPalettes[$0] })
             ?? (name.isEmpty
-                ? (VicePalette.nightPurple, VicePalette.neonPink)
+                ? (Color(red: 0.10, green: 0.07, blue: 0.26),
+                   Color(red: 0.22, green: 0.05, blue: 0.22), false)
                 : palettes[Int(hash % UInt64(palettes.count))])
         return StationTheme(
             primary: palette.0,
             secondary: palette.1,
             monogram: monogram(for: name, library: library),
-            logoAsset: logoAsset
+            logoAsset: logoAsset,
+            isLightBackground: palette.2,
+            isShowArtwork: logoAsset.map { showArtworkAssets.contains($0) } ?? false
         )
     }
 
@@ -283,18 +346,39 @@ struct StationBadge: View {
                 if let logo = theme.logoAsset,
                    let path = Bundle.main.path(forResource: logo, ofType: "png"),
                    let uiImage = UIImage(contentsOfFile: path) {
-                    // 真实台标透明底直接贴背景（V4 去白框，照 ViceFrequency）；
-                    // 背后一团主题色辉光衬托深色 logo。
-                    Circle()
-                        .fill(RadialGradient(
-                            colors: [theme.secondary.opacity(0.55), .clear],
-                            center: .center, startRadius: 0,
-                            endRadius: size * 0.55))
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(size * 0.04)
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                    if theme.isShowArtwork {
+                        // 点播节目整幅方形图：径向渐隐遮罩让图面边缘
+                        // 融入背景色，主体浮现，与电台透明台标同呈现，
+                        // 不再贴硬边方块。略放大补偿渐隐吃掉的边缘。
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size, height: size)
+                            .scaleEffect(1.08)
+                            .mask(
+                                RadialGradient(
+                                    colors: [.black, .black.opacity(0.92), .clear],
+                                    center: .center,
+                                    startRadius: size * 0.30,
+                                    endRadius: size * 0.52))
+                    } else {
+                        // 真实台标透明底直接贴背景（去白框，照 ViceFrequency）；
+                        // 深底时背后一团辉光衬托深色墨，浅底不加辉光免发灰。
+                        if !theme.isLightBackground {
+                            Circle()
+                                .fill(RadialGradient(
+                                    colors: [theme.secondary.opacity(0.55), .clear],
+                                    center: .center, startRadius: 0,
+                                    endRadius: size * 0.55))
+                        }
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(size * 0.04)
+                            .shadow(color: .black.opacity(
+                                        theme.isLightBackground ? 0.18 : 0.35),
+                                    radius: 6, y: 2)
+                    }
                 } else {
                 RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                     .fill(theme.gradient)
@@ -306,14 +390,14 @@ struct StationBadge: View {
                 VStack(spacing: size * 0.06) {
                     Text(theme.monogram)
                         .font(.system(size: size * 0.34, weight: .heavy, design: .rounded))
-                        .foregroundColor(.white)
+                        .foregroundColor(theme.foreground)
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                     HStack(alignment: .bottom, spacing: size * 0.045) {
                         ForEach(0..<5, id: \.self) { index in
                             Capsule()
-                                .fill(Color.white.opacity(0.9))
+                                .fill(theme.foreground.opacity(0.9))
                                 .frame(
                                     width: size * 0.055,
                                     height: size * (0.10 + 0.05 * barLevel(index: index, phase: phase))
@@ -374,6 +458,8 @@ struct StatusPill: View {
     let text: String
     let isActive: Bool
     let isLocked: Bool
+    /// 文案色：主场景传主题前景色（浅底深字），诊断页默认系统主色。
+    var foreground: Color = .primary
 
     private var dotColor: Color {
         if isLocked { return VicePalette.palmGreen }
@@ -394,6 +480,7 @@ struct StatusPill: View {
                     .shadow(color: dotColor.opacity(0.8), radius: isActive ? 5 : 0)
                 Text(text)
                     .font(.subheadline.weight(.medium))
+                    .foregroundColor(foreground)
                     .lineLimit(2)
             }
             .padding(.horizontal, 14)
@@ -401,5 +488,35 @@ struct StatusPill: View {
             .background(Capsule().fill(dotColor.opacity(0.14)))
             .overlay(Capsule().strokeBorder(dotColor.opacity(0.35), lineWidth: 1))
         }
+    }
+}
+
+
+/// 识别状态小圆点（0.1.11：右上角弱化显示，正常不带文字）。
+/// 锁定=绿、识别中=金（呼吸）、未识别=灰；异常文案由调用方另行显示。
+struct RecognitionDot: View {
+    let isActive: Bool
+    let isLocked: Bool
+    /// 无障碍文案（完整状态文字，视觉上不显示）。
+    var accessibilityText: String = ""
+
+    private var dotColor: Color {
+        if isLocked { return VicePalette.palmGreen }
+        if isActive { return VicePalette.gold }
+        return .secondary
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isActive)) { context in
+            let pulse = isActive
+                ? 0.55 + 0.45 * sin(context.date.timeIntervalSinceReferenceDate * 3.0)
+                : 1.0
+            Circle()
+                .fill(dotColor)
+                .frame(width: 9, height: 9)
+                .opacity(pulse)
+                .shadow(color: dotColor.opacity(0.8), radius: isActive ? 4 : 0)
+        }
+        .accessibilityLabel(accessibilityText)
     }
 }

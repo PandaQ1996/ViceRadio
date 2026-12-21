@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 沉浸式字幕主界面（参考 ViceFrequency）：全屏电台主题色渐变，
 /// 左大台标 + 电台/歌曲小字，右字幕（中文大字加粗、英文次级，前后行渐隐）。
@@ -45,6 +46,62 @@ struct ContentView: View {
 
     private var isLocked: Bool {
         viewModel.lastDiagnostic?.isLocked ?? (viewModel.currentMatch != nil)
+    }
+
+    /// 电台/节目显示名：台内节目拼所属电台（卸妆 · 婀娜多“资”），
+    /// 点播节目与普通电台原样。主题/logo 仍按节目英文名匹配父台标。
+    private var displayStationZH: String? {
+        StationNames.displaySplit(
+            english: viewModel.stationNameEN,
+            chinese: viewModel.stationNameZH).zh
+    }
+
+    private var displayStationEN: String? {
+        StationNames.displaySplit(
+            english: viewModel.stationNameEN,
+            chinese: viewModel.stationNameZH).en
+    }
+
+    /// 当前背景是否浅底（方案 2 图标底色含白/黄/橙）：决定正文深浅字。
+    private var isLightBackground: Bool {
+        if focusMode { return false }
+        switch settings.backgroundMode {
+        case .station: return stationTheme.isLightBackground
+        case .preset: return false
+        case .custom:
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(settings.customBackgroundColor)
+                .getRed(&r, green: &g, blue: &b, alpha: &a)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55
+        }
+    }
+
+    /// 主场景前景色：浅底深字、深底白字（逐台对比度见 DesignSystem）。
+    private var foreground: Color {
+        isLightBackground
+            ? Color(red: 0.08, green: 0.08, blue: 0.10)
+            : .white
+    }
+
+    private var foregroundDim: Color { foreground.opacity(0.78) }
+    private var chipFill: Color { foreground.opacity(isLightBackground ? 0.10 : 0.16) }
+    private var chipStroke: Color { foreground.opacity(0.24) }
+    /// 浅底上青色太淡，强调色改深青保证可读。
+    private var accentOnBackground: Color {
+        isLightBackground
+            ? Color(red: 0.0, green: 0.42, blue: 0.52)
+            : VicePalette.bayCyan
+    }
+
+    /// 异常/提示文案：正常状态（未开始/识别中/已停止）只显示右上角
+    /// 小圆点不带文字；筛选提示、权限/引擎错误才显示文字胶囊。
+    private var statusNotice: String? {
+        let text = viewModel.statusText
+        let normal = ["未开始", "已停止", "识别中"]
+        if normal.contains(text) || text.hasPrefix("演示识别中") {
+            return nil
+        }
+        return text
     }
 
     /// 未识别时菜单常显；识别中由点按切换。
@@ -154,7 +211,8 @@ struct ContentView: View {
     }
 
     private var immersiveBackground: some View {
-        ImmersiveBackgroundView(colors: backgroundColors, focusMode: focusMode)
+        ImmersiveBackgroundView(colors: backgroundColors, focusMode: focusMode,
+                                isLight: isLightBackground)
             .equatable()
             .ignoresSafeArea(.all)
             .animation(.easeInOut(duration: 0.6), value: viewModel.stationNameEN)
@@ -203,14 +261,36 @@ struct ContentView: View {
                         StationBadge(theme: stationTheme,
                                      isActive: viewModel.isRecognizing,
                                      size: size.width < 560 ? 28 : 34)
-                        Text(viewModel.stationNameZH ?? viewModel.stationNameEN ?? "")
+                        Text(displayStationZH ?? displayStationEN ?? "")
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
                     }
                 }
-                .foregroundColor(.white)
+                .foregroundColor(foreground)
                 .opacity(focusMode ? 0 : 0.9)
                 Spacer()
+                // 识别状态：右上角小圆点弱化，异常才带文字（0.1.11）。
+                if let notice = statusNotice {
+                    HStack(spacing: 6) {
+                        if viewModel.isPreparing {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(notice)
+                    }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(foreground)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(
+                            VicePalette.sunsetOrange.opacity(0.28)))
+                        .overlay(Capsule().strokeBorder(
+                            VicePalette.sunsetOrange.opacity(0.55), lineWidth: 1))
+                }
+                RecognitionDot(isActive: viewModel.isRecognizing,
+                               isLocked: isLocked,
+                               accessibilityText: viewModel.statusText)
+                    .opacity(focusMode ? 0 : 1)
                 HStack(spacing: 4) {
                     chromeButton(icon: centeredLayout ? "rectangle.split.2x1" : "text.aligncenter",
                                  active: centeredLayout, label: "布局切换") {
@@ -231,7 +311,7 @@ struct ContentView: View {
                     NavigationLink { SettingsView() } label: {
                         Image(systemName: "gearshape")
                             .font(.body.weight(.semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(foreground)
                             .frame(width: size.width < 560 ? 38 : 44, height: 40)
                     }
                     .buttonStyle(.plain)
@@ -240,7 +320,7 @@ struct ContentView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(Capsule().fill(.ultraThinMaterial)
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)))
+                    .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
                 // 专注模式顶栏保持可点（退出入口），不淡出。
                 .opacity(1)
             }
@@ -255,9 +335,9 @@ struct ContentView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
-                .foregroundColor(active ? VicePalette.bayCyan : .white)
+                .foregroundColor(active ? accentOnBackground : foreground)
                 .frame(width: 40, height: 40)
-                .background(Circle().fill(Color.white.opacity(active ? 0.2 : 0)))
+                .background(Circle().fill(foreground.opacity(active ? 0.18 : 0)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -274,12 +354,12 @@ struct ContentView: View {
                     Label(viewModel.isRecognizing ? "暂停" : "开始",
                           systemImage: viewModel.isRecognizing ? "pause.fill" : "play.fill")
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(foreground)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 11)
                         .background(Capsule().fill(.ultraThinMaterial)
                             .overlay(Capsule().strokeBorder(
-                                Color.white.opacity(0.25), lineWidth: 1)))
+                                chipStroke, lineWidth: 1)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(viewModel.isRecognizing ? "停止识别" : "开始识别")
@@ -313,27 +393,26 @@ struct ContentView: View {
     @ViewBuilder
     private func stationPanel(logoSize: CGFloat, compact: Bool) -> some View {
         if compact {
-            // 小窗横排台标：logo 左、台名/状态右，不占字幕高度。
+            // 小窗横排台标：logo 左、台名/标签右，不占字幕高度。
             HStack(alignment: .center, spacing: 14) {
                 StationBadge(theme: stationTheme,
                              isActive: viewModel.isRecognizing, size: logoSize)
                     .id(viewModel.stationName ?? "none")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(viewModel.stationNameZH
-                         ?? viewModel.stationNameEN ?? "尚未识别到电台")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(displayStationZH
+                         ?? displayStationEN ?? "尚未识别到电台")
                         .font(.headline.bold())
-                        .foregroundColor(.white)
+                        .foregroundColor(foreground)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    if let en = viewModel.stationNameEN, viewModel.stationNameZH != nil {
+                    if let en = displayStationEN, displayStationZH != nil {
                         Text(en)
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(.white.opacity(0.75))
+                            .foregroundColor(foregroundDim)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
-                    StatusPill(text: viewModel.statusText,
-                               isActive: viewModel.isRecognizing, isLocked: isLocked)
+                    tagRow(centered: false)
                 }
                 Spacer(minLength: 0)
             }
@@ -345,59 +424,109 @@ struct ContentView: View {
         }
     }
 
+    /// 主布局：图标居中，电台名在图标正下方居中（中文一行、英文一行），
+    /// 标签行同轴居中（0.1.11）。
     private func stationPanelVertical(logoSize: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .center, spacing: 18) {
             StationBadge(theme: stationTheme, isActive: viewModel.isRecognizing, size: logoSize)
                 .id(viewModel.stationName ?? "none")
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
 
-            VStack(alignment: .leading, spacing: 6) {
-                // 电台名两行居中：中文一行、英文下一行（V4）。
+            VStack(alignment: .center, spacing: 8) {
                 VStack(spacing: 2) {
-                    Text(viewModel.stationNameZH
-                         ?? viewModel.stationNameEN ?? "尚未识别到电台")
+                    Text(displayStationZH
+                         ?? displayStationEN ?? "尚未识别到电台")
                         .font(.title2.bold())
-                        .foregroundColor(.white)
+                        .foregroundColor(foreground)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    if let en = viewModel.stationNameEN,
-                       viewModel.stationNameZH != nil {
+                    if let en = displayStationEN,
+                       displayStationZH != nil {
                         Text(en)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white.opacity(0.75))
+                            .foregroundColor(foregroundDim)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
                 .multilineTextAlignment(.center)
                 .id(viewModel.stationNameEN ?? viewModel.stationName ?? "none")
                 .transition(.move(edge: .bottom).combined(with: .opacity))
 
-                HStack(spacing: 8) {
-                    if let libraryKind = viewModel.libraryKind {
-                        Text(libraryKind.displayName)
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.white.opacity(0.25)))
-                    }
-                    Text(stationSubtitle)
-                        .font(.subheadline)
-                        .foregroundColor(.white.opacity(0.85))
-                        .lineLimit(2)
-                }
-
-                StatusPill(
-                    text: viewModel.statusText,
-                    isActive: viewModel.isRecognizing,
-                    isLocked: isLocked
-                )
+                tagRow(centered: true)
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .frame(maxWidth: .infinity, alignment: .center)
         .animation(.spring(response: 0.45, dampingFraction: 0.82),
                    value: viewModel.stationName)
+    }
+
+    /// 标签行：库类型标签（电台/歌曲/NPC/警用，点播节目标「节目」）
+    /// 与内容标签（曲名/节目名）同高、同字号、同基线对齐（0.1.11）。
+    /// 无内容标题时只显示类型标签，不弹「正在聆听」类检测字样。
+    @ViewBuilder
+    private func tagRow(centered: Bool) -> some View {
+        if viewModel.libraryKind != nil || viewModel.contentTitle != nil {
+            HStack(spacing: 8) {
+                if let libraryKind = viewModel.libraryKind {
+                    tagChip(icon: libraryTagIcon,
+                            text: libraryTagText(libraryKind))
+                }
+                if let title = viewModel.contentTitle, !title.isEmpty {
+                    tagChip(icon: contentTagIcon, text: title)
+                        .frame(maxWidth: 280)
+                        .layoutPriority(-1)
+                }
+            }
+            .frame(maxWidth: .infinity,
+                   alignment: centered ? .center : .leading)
+        }
+    }
+
+    private func tagChip(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption2.weight(.bold))
+            Text(text)
+                .font(.caption.weight(.bold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundColor(foreground)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(Capsule().fill(chipFill))
+        .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1))
+    }
+
+    private func libraryTagText(_ kind: LibraryKind) -> String {
+        // 点播节目（独立节目）不标「电台」，与台内节目区分。
+        if kind == .radio,
+           let en = viewModel.stationNameEN,
+           StationNames.isStandaloneShow(en) {
+            return "节目"
+        }
+        return kind.displayName
+    }
+
+    private var libraryTagIcon: String {
+        switch viewModel.libraryKind {
+        case .radio: return "antenna.radiowaves.left.and.right"
+        case .music: return "music.note"
+        case .npc: return "person.wave.2.fill"
+        case .police: return "shield.fill"
+        case nil: return "radio"
+        }
+    }
+
+    private var contentTagIcon: String {
+        switch viewModel.libraryKind {
+        case .music: return "music.quarternote.3"
+        case .police: return "antenna.radiowaves.left.and.right"
+        case .npc: return "text.bubble.fill"
+        default: return "mic.fill"
+        }
     }
 
     /// 当前行说话人：有值用原值；警察对讲且为空时兜底调度员。
@@ -409,15 +538,6 @@ struct ContentView: View {
             return "Central/heli dispatch"
         }
         return nil
-    }
-
-    private var stationSubtitle: String {
-        if let title = viewModel.contentTitle {
-            return title
-        }
-        return viewModel.isRecognizing
-            ? "正在聆听，认出后显示节目/曲目"
-            : "开始识别后，这里显示电台与当前内容"
     }
 
     // MARK: - 右侧字幕
@@ -435,7 +555,10 @@ struct ContentView: View {
             focusMode: focusMode,
             centered: alignment == .center,
             isRecognizing: viewModel.isRecognizing,
-            compactHeight: size.height < 560)
+            compactHeight: size.height < 560,
+            foreground: foreground,
+            isLightBackground: isLightBackground,
+            isGap: viewModel.isSubtitleGap)
         .equatable()
     }
 
@@ -491,7 +614,7 @@ struct ContentView: View {
                 .fill(.ultraThinMaterial)
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)))
+                        .strokeBorder(chipStroke, lineWidth: 1)))
         .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
     }
 
@@ -537,12 +660,12 @@ struct ContentView: View {
                 .opacity(0.7)
         }
         .font(.subheadline.weight(.semibold))
-        .foregroundColor(.white)
+        .foregroundColor(foreground)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Capsule().fill(Color.white.opacity(0.14))
+        .background(Capsule().fill(chipFill)
             .overlay(Capsule().strokeBorder(
-                Color.white.opacity(0.22), lineWidth: 1)))
+                chipStroke, lineWidth: 1)))
     }
 
     private func startButton(compact: Bool) -> some View {
@@ -571,13 +694,13 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Image(systemName: "mic.fill")
-                    .foregroundColor(viewModel.isRecognizing ? VicePalette.bayCyan : .secondary)
+                    .foregroundColor(viewModel.isRecognizing ? accentOnBackground : .secondary)
                 Text(viewModel.isRecognizing ? "麦克风电平" : "未采集")
                     .font(.footnote.weight(.medium))
                 Text("\(Int(viewModel.inputLevel * 100))%")
                     .font(.footnote.monospacedDigit())
             }
-            .foregroundColor(.white.opacity(0.9))
+            .foregroundColor(foreground.opacity(0.9))
             SegmentedLevelMeter(level: Double(viewModel.inputLevel), height: 10)
                 .frame(maxWidth: 180)
         }
@@ -586,16 +709,16 @@ struct ContentView: View {
     private func fontSliderRow(compact: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "textformat.size.smaller")
-                .foregroundColor(.white.opacity(0.8))
+                .foregroundColor(foregroundDim)
             Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
                 .tint(settings.accentTheme.color)
                 .frame(width: compact ? nil : 220)
                 .frame(maxWidth: compact ? .infinity : nil)
             Image(systemName: "textformat.size.larger")
-                .foregroundColor(.white.opacity(0.8))
+                .foregroundColor(foregroundDim)
             Text("\(Int(settings.fontSize))")
                 .font(.subheadline.monospacedDigit())
-                .foregroundColor(.white)
+                .foregroundColor(foreground)
                 .frame(width: 34, alignment: .trailing)
         }
     }
@@ -621,7 +744,7 @@ struct ContentView: View {
                         .frame(width: diameter, height: diameter)
                         .overlay(
                             Circle().strokeBorder(
-                                Color.white.opacity(
+                                foreground.opacity(
                                     settings.accentTheme == theme ? 0.95 : 0.3),
                                 lineWidth: 2))
                         .overlay {
@@ -648,11 +771,11 @@ struct ContentView: View {
                 Image(systemName: icon).font(.title3)
                 Text(label).font(.caption.weight(.semibold))
             }
-            .foregroundColor(.white)
+            .foregroundColor(foreground)
             .frame(width: 62, height: 52)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.14))
+                    .fill(chipFill)
             )
         }
         .buttonStyle(.plain)
@@ -677,10 +800,14 @@ struct ContentView: View {
                 viewModel.subtitleDatabaseReady ? "字幕库已加载" : "演示字幕（资源包未下载）",
                 systemImage: viewModel.subtitleDatabaseReady ? "books.vertical.fill" : "book"
             )
-            .foregroundColor(viewModel.subtitleDatabaseReady ? VicePalette.palmGreen : .white.opacity(0.7))
+            .foregroundColor(viewModel.subtitleDatabaseReady
+                             ? (isLightBackground
+                                ? Color(red: 0.05, green: 0.45, blue: 0.25)
+                                : VicePalette.palmGreen)
+                             : foregroundDim)
         }
         .font(.footnote.weight(.medium).monospacedDigit())
-        .foregroundColor(.white.opacity(0.85))
+        .foregroundColor(foreground.opacity(0.85))
         .lineLimit(1)
         .minimumScaleFactor(0.65)
     }
@@ -696,15 +823,20 @@ struct ContentView: View {
 private struct ImmersiveBackgroundView: View, Equatable {
     let colors: [Color]
     let focusMode: Bool
+    /// 浅底（白/黄/橙图标底色）不压黑罩，保底色原貌与深字对比度；
+    /// 深底轻压黑加深，白字更稳。
+    let isLight: Bool
 
     var body: some View {
         ZStack {
             LinearGradient(colors: colors,
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if !focusMode {
-                Color.black.opacity(0.28)
+                if !isLight {
+                    Color.black.opacity(0.16)
+                }
                 RadialGradient(
-                    colors: [Color.white.opacity(0.16), .clear],
+                    colors: [Color.white.opacity(isLight ? 0.20 : 0.14), .clear],
                     center: .topLeading, startRadius: 0, endRadius: 640)
             }
         }
@@ -726,6 +858,11 @@ private struct SubtitlePanelView: View, Equatable {
     let centered: Bool
     let isRecognizing: Bool
     let compactHeight: Bool
+    /// 正文色（浅底深字/深底白字，由父视图按背景底色算好）。
+    let foreground: Color
+    let isLightBackground: Bool
+    /// 语音间歇：当前句保持显示但弱化，不弹检测字样。
+    let isGap: Bool
 
     private var alignment: HorizontalAlignment { centered ? .center : .leading }
 
@@ -741,10 +878,12 @@ private struct SubtitlePanelView: View, Equatable {
                         Text(speaker).font(.subheadline.weight(.bold))
                     }
                 }
-                .foregroundColor(.white)
+                .foregroundColor(foreground)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.22)))
+                .background(Capsule().fill(foreground.opacity(
+                    isLightBackground ? 0.10 : 0.20)))
+                .opacity(isGap ? 0.55 : 1)
                 .transition(.opacity)
             }
 
@@ -764,6 +903,8 @@ private struct SubtitlePanelView: View, Equatable {
 
             if let currentLine {
                 subtitleText(for: currentLine, isCurrent: true)
+                    .opacity(isGap ? 0.5 : 1)
+                    .animation(.easeInOut(duration: 0.35), value: isGap)
                     .id(currentLine.id)
                     .transition(.asymmetric(
                         insertion: .offset(y: 26).combined(with: .opacity),
@@ -772,14 +913,14 @@ private struct SubtitlePanelView: View, Equatable {
                 VStack(alignment: alignment, spacing: 12) {
                     Image(systemName: isRecognizing ? "ear" : "radio")
                         .font(.system(size: compactHeight ? 32 : 44, weight: .light))
-                        .foregroundColor(.white.opacity(0.9))
+                        .foregroundColor(foreground.opacity(0.9))
                     Text(isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
                         .font(.system(size: fontSize * 0.9, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(foreground)
                         .multilineTextAlignment(centered ? .center : .leading)
                     Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
                         .font(.subheadline)
-                        .foregroundColor(.white.opacity(0.75))
+                        .foregroundColor(foreground.opacity(0.78))
                         .multilineTextAlignment(centered ? .center : .leading)
                 }
                 .transition(.opacity)
@@ -816,8 +957,9 @@ private struct SubtitlePanelView: View, Equatable {
                                   weight: isCurrent ? .bold : .regular))
                     .lineSpacing(fontSize * scale * 0.20)
                     .multilineTextAlignment(textAlignment)
-                    .foregroundColor(.white)
-                    .shadow(color: .black.opacity(isCurrent ? 0.25 : 0), radius: 3, y: 1)
+                    .foregroundColor(foreground)
+                    .shadow(color: (isLightBackground ? Color.white : Color.black)
+                        .opacity(isCurrent ? 0.25 : 0), radius: 3, y: 1)
             }
             if languageMode != .chineseOnly, !line.textEN.isEmpty {
                 Text(line.textEN)
@@ -826,7 +968,7 @@ private struct SubtitlePanelView: View, Equatable {
                                   design: .rounded))
                     .lineSpacing(fontSize * scale * 0.16)
                     .multilineTextAlignment(textAlignment)
-                    .foregroundColor(.white.opacity(isCurrent ? 0.88 : 0.8))
+                    .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
             }
         }
         .opacity(isCurrent ? 1.0 : 0.42)
