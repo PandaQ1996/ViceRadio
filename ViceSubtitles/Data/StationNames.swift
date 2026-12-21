@@ -95,6 +95,52 @@ enum StationNames {
     /// 筛选比较用规范化（与译名表查找同规则）。
     static func normalizedKey(_ english: String) -> String { normalize(english) }
 
+    // MARK: - 节目 → 所属电台（0.1.11 节目名拼电台名）
+
+    /// 台内节目 → 所属电台（英文原名）。依据：DesignSystem 台标映射中
+    /// 这些节目共用所属电台台标（卸妆/WKTT），且资源包 station_en
+    /// 以节目名为准。显示时拼为「卸妆 · 婀娜多“资”」。
+    private static let programParents: [String: String] = [
+        "ask dr. nita": "The Wipe Talk Radio",
+        "el otro lado": "The Wipe Talk Radio",
+        "she got assets": "The Wipe Talk Radio",
+        "hit the bricks": "WKTT Talk Radio",
+        "the richard bastion show": "WKTT Talk Radio",
+    ]
+
+    /// 点播节目（自带整幅图、无所属电台证据）：只显示节目名 + 节目标签，
+    /// 不臆造所属电台。拿到游戏内节目归属后再往 programParents 补。
+    private static let standaloneShows: Set<String> = [
+        "drunk kings", "final act", "fuck, marry, murder",
+        "liquid city", "the safe trap", "the sniper of la perle",
+        "vice city true stories",
+    ]
+
+    /// 节目所属电台英文名；非台内节目返回 nil。
+    static func parentStation(forProgram english: String) -> String? {
+        programParents[normalize(english)]
+    }
+
+    /// 是否点播节目（独立节目，无所属电台）。
+    static func isStandaloneShow(_ english: String) -> Bool {
+        standaloneShows.contains(normalize(english))
+    }
+
+    /// 电台/节目显示名拼接：台内节目拼所属电台（中英各一行同规则），
+    /// 普通电台与点播节目原样返回拆分结果。
+    /// 例：She Got Assets → (卸妆 · 婀娜多“资”, The Wipe Talk Radio · She Got Assets)。
+    static func displaySplit(english: String?, chinese: String?)
+        -> (zh: String?, en: String?) {
+        let split = splitName(english: english, chinese: chinese)
+        guard let en = english?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let parentEN = parentStation(forProgram: en) else {
+            return split
+        }
+        let parentZH = chineseName(for: parentEN) ?? parentEN
+        let programZH = split.zh ?? en
+        return ("\(parentZH) · \(programZH)", "\(parentEN) · \(en)")
+    }
+
     private static func lookup(_ english: String) -> String? {
         table[normalize(english)]
     }

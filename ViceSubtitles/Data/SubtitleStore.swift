@@ -82,6 +82,9 @@ final class SubtitleStore {
     let library: LibraryKind
     /// 是否警用 canon_id schema（二期）。
     private(set) var isCanonSchema = false
+    /// cue 表是否有 speaker 列（pragma 探测，缺列降级查询）。
+    private var cueHasSpeaker = true
+    private var cueFailureLogged = false
 
     private var db: OpaquePointer?
     private let lock = NSLock()
@@ -109,6 +112,7 @@ final class SubtitleStore {
         }
         db = handle
         isCanonSchema = detectCanonSchema()
+        cueHasSpeaker = detectCueSpeakerColumn()
     }
 
     deinit {
@@ -128,26 +132,34 @@ final class SubtitleStore {
         lock.lock()
         defer { lock.unlock() }
         guard let db else { return [0] }
+        // 先取 max(n) 直接填 1-based 数组：警用库 112.8 万轨，
+        // 旧实现先攒 [(n,duration)] 元组数组再回填，多一轮大分配。
+        var maxStatement: OpaquePointer?
+        guard sqlite3_prepare_v2(
+                db, "SELECT COALESCE(MAX(n), 0) FROM tracks;",
+                -1, &maxStatement, nil) == SQLITE_OK,
+              let maxStatement else {
+            return [0]
+        }
+        var maxN = 0
+        if sqlite3_step(maxStatement) == SQLITE_ROW {
+            maxN = Int(sqlite3_column_int64(maxStatement, 0))
+        }
+        sqlite3_finalize(maxStatement)
+        guard maxN > 0 else { return [0] }
+        var durations = [Double](repeating: 0, count: maxN + 1)
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT n, duration FROM tracks;", -1, &statement, nil) == SQLITE_OK,
               let statement else {
             return [0]
         }
         defer { sqlite3_finalize(statement) }
-        var rows: [(n: Int, duration: Double)] = []
-        var maxN = 0
         while sqlite3_step(statement) == SQLITE_ROW {
             let n = Int(sqlite3_column_int64(statement, 0))
-            guard n > 0 else { continue }
-            let duration = sqlite3_column_type(statement, 1) == SQLITE_NULL
+            guard n > 0, n <= maxN else { continue }
+            durations[n] = sqlite3_column_type(statement, 1) == SQLITE_NULL
                 ? 0
                 : sqlite3_column_double(statement, 1)
-            rows.append((n, duration))
-            maxN = max(maxN, n)
-        }
-        var durations = [Double](repeating: 0, count: maxN + 1)
-        for row in rows {
-            durations[row.n] = row.duration
         }
         return durations
     }
@@ -159,9 +171,17 @@ final class SubtitleStore {
         lock.lock()
         defer { lock.unlock() }
         guard let db else { return nil }
-        // 警用 schema 只有 n/duration/canon_id，其余字段置空（二期）。
+        // 警用 schema 只有 n/duration/canon_id、没有 title 列：
+        // 经 canon_id JOIN 首条 cue，用原文作标题。旧实现 title=nil，
+        // UI 内容行与日志「内容=-」全空（2026-12-21 真机日志）。
+        // 实测 police_pack：1128302 轨全部有 cue、src/zh 均非空，
+        // 如轨 324821→canon 324821、1102333→1098540、609086→609086。
         let sql = isCanonSchema
-            ? "SELECT n, duration FROM tracks WHERE n = ? LIMIT 1;"
+            ? """
+              SELECT t.n, t.duration, c.src, c.zh FROM tracks t
+              LEFT JOIN cue c ON c.canon_id = t.canon_id
+              WHERE t.n = ? ORDER BY c.a ASC LIMIT 1;
+              """
             : """
               SELECT n, id, title, duration, station_zh, station_en, category
               FROM tracks WHERE n = ? LIMIT 1;
@@ -182,8 +202,9 @@ final class SubtitleStore {
                 stationName: nil,
                 stationNameEN: nil,
                 stationNameZH: nil,
-                title: nil,
-                category: nil,
+                title: nonEmpty(columnText(statement, 2))
+                    ?? nonEmpty(columnText(statement, 3)),
+                category: "police",
                 durationSeconds: nullableDouble(statement, 1)
             )
         }
@@ -237,9 +258,19 @@ final class SubtitleStore {
 
     /// offset 前后窗口内的字幕行（上一行/当前行/下一行预览用）。
     func lines(trackN: Int, around offsetSeconds: Double, windowSeconds: Double = 30) -> [SubtitleLine] {
-        cues(trackN: trackN).filter {
+        // 二分切片而非整轨 filter：每 step（250ms）在主线程调用，
+        // 长轨 cue 数百行时旧实现每步全表扫一遍。
+        let all = cues(trackN: trackN)
+        guard !all.isEmpty else { return [] }
+        let start = lastLineIndex(
+            in: all, atOrBefore: offsetSeconds - windowSeconds) ?? 0
+        var end = start
+        while end < all.count,
+              all[end].startSeconds <= offsetSeconds + windowSeconds {
+            end += 1
+        }
+        return Array(all[start..<end]).filter {
             $0.endSeconds >= offsetSeconds - windowSeconds
-                && $0.startSeconds <= offsetSeconds + windowSeconds
         }
     }
 
@@ -258,14 +289,30 @@ final class SubtitleStore {
     /// （DJ 介绍歌曲的串场片段）标题格式为「电台名 · 歌名slug · hash」，
     /// 如 "Back Country Radio · stop_the_world_and_let_me_off · xxxxxxxx"。
     /// 以歌名 slug 关联两库即可知道每首歌在哪个电台播。
-    /// 实测 base_packs：614/794 个歌名 slug 可映射，仅 4 首跨两台
+    /// 实测 base_packs（798 首）：618 首可映射，仅 4 个 slug 跨两台
     /// （baby/candy/forever_more/dance_with_me，调用方结合上一电台消歧）；
-    /// 其余 180 首包内无 DJ 介绍片段，映射不到时调用方保留上一电台。
+    /// 其余 180 首包内无 DJ 介绍片段。未映射不等于沿用旧台——
+    /// 调用方在切歌时清旧台（见 SubtitleViewModel），宁可未识别不报错台。
     func stations(forSongTitle title: String) -> [String] {
         guard library == .radio else { return [] }
         let slug = Self.songSlug(title)
         guard !slug.isEmpty else { return [] }
-        return songStationMap()[slug] ?? []
+        if let mapped = songStationMap()[slug] { return mapped }
+        // 180 首中 2 首标题自带电台前缀（symphonyfm_…），
+        // DJ slug 无对应片段，按前缀归 Symphony FM。
+        if slug.hasPrefix("symphonyfm_") || slug.hasPrefix("symphony_fm_") {
+            return ["Symphony FM"]
+        }
+        return []
+    }
+
+    /// 后台预热歌曲→电台映射：首次构建要扫 radio speech 3417 行，
+    /// 不能落在识别中主线程的首个 music step 上。
+    func prewarmSongStationMap() {
+        guard library == .radio else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            _ = self?.songStationMap()
+        }
     }
 
     /// 歌名 slug 化：去音标、小写、撇号删除、非字母数字转下划线。
@@ -334,6 +381,27 @@ final class SubtitleStore {
 
     // MARK: - 内部
 
+    private func detectCueSpeakerColumn() -> Bool {
+        guard let db else { return false }
+        var statement: OpaquePointer?
+        let sql = "SELECT COUNT(*) FROM pragma_table_info('cue') WHERE name = 'speaker';"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            logCueFailure("pragma_table_info('cue') 探测失败")
+            return false
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return false }
+        return sqlite3_column_int64(statement, 0) > 0
+    }
+
+    /// cue 查询失败只记一次，避免每步刷日志；带 sqlite3_errmsg。
+    private func logCueFailure(_ context: String) {
+        guard !cueFailureLogged else { return }
+        cueFailureLogged = true
+        let detail = db.map { String(cString: sqlite3_errmsg($0)) } ?? "无数据库句柄"
+        DiagnosticLog.shared.log("ERROR", "字幕查询失败 库=\(library) \(context)：\(detail)")
+    }
+
     private func detectCanonSchema() -> Bool {
         guard let db else { return false }
         var statement: OpaquePointer?
@@ -350,23 +418,19 @@ final class SubtitleStore {
     private func queryCues(trackN: Int) -> [SubtitleLine] {
         guard let db else { return [] }
         // 警用：先由 tracks.n 解析 canon_id，再按 canon_id 查 cue（二期）。
+        let speakerColumn = cueHasSpeaker ? "speaker" : "NULL AS speaker"
         let sql: String
         var bindValue = Int64(trackN)
         if isCanonSchema {
             guard let canonID = canonID(forTrackN: trackN) else { return [] }
             bindValue = canonID
-            sql = """
-                SELECT a, b, src, zh, speaker FROM cue
-                WHERE canon_id = ? ORDER BY a ASC;
-                """
+            sql = "SELECT a, b, src, zh, \(speakerColumn) FROM cue WHERE canon_id = ? ORDER BY a ASC;"
         } else {
-            sql = """
-                SELECT a, b, src, zh, speaker FROM cue
-                WHERE n = ? ORDER BY a ASC;
-                """
+            sql = "SELECT a, b, src, zh, \(speakerColumn) FROM cue WHERE n = ? ORDER BY a ASC;"
         }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            logCueFailure("cue prepare 失败 track=\(trackN)")
             return []
         }
         defer { sqlite3_finalize(statement) }
@@ -374,7 +438,10 @@ final class SubtitleStore {
 
         var results: [SubtitleLine] = []
         var ordinal: Int64 = 0
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var stepResult: Int32 = SQLITE_ROW
+        while true {
+            stepResult = sqlite3_step(statement)
+            guard stepResult == SQLITE_ROW else { break }
             results.append(SubtitleLine(
                 id: (Int64(trackN) << 32) | ordinal,
                 contentID: contentID(forTrackN: trackN),
@@ -389,6 +456,9 @@ final class SubtitleStore {
                 speaker: nonEmpty(columnText(statement, 4))
             ))
             ordinal += 1
+        }
+        if stepResult != SQLITE_DONE {
+            logCueFailure("cue step 失败 track=\(trackN) rc=\(stepResult)")
         }
         return results
     }
