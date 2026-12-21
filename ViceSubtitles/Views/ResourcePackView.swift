@@ -28,7 +28,7 @@ struct ResourcePackView: View {
             } header: {
                 Text("警用对讲库")
             } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停、断点续传与锁屏后台继续；若下载链接过期（HTTP 618），会自动清除失效断点并从头重新下载。已有 police_pack.zip 文件时，可点「从文件导入」直接导入，不用重新下载。")
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 文件时，可点「从文件导入」直接导入，不用重新下载。")
             }
 
             Section("存储") {
@@ -238,7 +238,7 @@ struct ResourcePackView: View {
         case .failed:
             HStack(spacing: 8) {
                 Button("重试") {
-                    // 618 时断点已自动清除全新重下；其它失败从断点续传；
+                    // 失败后重试从 partial 已下字节 Range 续传；
                     // 导入/解压失败且完整文件在盘时直接再试解压。
                     resourcePackManager.retryDownload(kind)
                 }
