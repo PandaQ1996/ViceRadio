@@ -183,13 +183,15 @@ enum ResourcePackState: Equatable {
     case downloading(progress: Double)
     /// 已暂停，可断点续传（系统 resumeData 保存在本机，杀进程不丢）。
     case paused(progress: Double)
+    /// 从文件导入：流式复制中（2026-12-21 恢复外部导入）。
+    case importing(progress: Double)
     case extracting(progress: Double)
     case ready
     case failed(message: String)
 
     var isBusy: Bool {
         switch self {
-        case .downloading, .extracting: return true
+        case .downloading, .importing, .extracting: return true
         default: return false
         }
     }
@@ -198,6 +200,7 @@ enum ResourcePackState: Equatable {
         switch self {
         case .notDownloaded: return "未下载"
         case .downloading(let progress): return "下载中 \(Int(progress * 100))%"
+        case .importing(let progress): return "导入中 \(Int(progress * 100))%"
         case .paused(let progress): return "已暂停 \(Int(progress * 100))%，可继续下载"
         case .extracting(let progress): return "解压中 \(Int(progress * 100))%"
         case .ready: return "已就绪"
@@ -273,6 +276,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
     private static let maxSignatureRetries = 3
 
     private var activeTasks: [ResourcePackKind: URLSessionDownloadTask] = [:]
+    /// 正在文件导入的包（主线程登记防连点，后台完成时移除）。
+    private var importingKinds: Set<ResourcePackKind> = []
     private var consecutiveFailures: [ResourcePackKind: Int] = [:]
     /// 代次：暂停/取消/手动重启时递增，旧任务回调凭代次不符被忽略。
     private var generations: [ResourcePackKind: Int] = [:]
@@ -497,6 +502,250 @@ final class ResourcePackManager: NSObject, ObservableObject {
     func retryDownload(_ kind: ResourcePackKind) {
         DiagnosticLog.shared.logPack("\(kind.displayName) 用户点重试")
         download(kind)
+    }
+
+    // MARK: - 外部文件导入（2026-12-21 恢复）
+
+    /// 从文件导入：document picker 选中的 zip 流式复制进 App
+    /// 容器暂存文件（与下载共用 partialURL），校验大小后走
+    /// finalizeCompletedPartial 的 zip 校验 + 解压流程。
+    /// 2 GB 大文件分块复制，不进内存；全程记 PACK 日志。
+    func importPack(_ kind: ResourcePackKind, from pickedURL: URL) {
+        guard !state(for: kind).isBusy, !importingKinds.contains(kind) else {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 导入被忽略：当前正忙（\(state(for: kind).statusText)）")
+            return
+        }
+        if kind == .police, !policePackEnabled {
+            setState(.failed(message: "请先开启警用库开关。"), for: kind)
+            return
+        }
+        importingKinds.insert(kind)
+        bumpGeneration(for: kind)
+        let generation = currentGeneration(for: kind)
+        consecutiveFailures[kind] = 0
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 开始文件导入：\(pickedURL.lastPathComponent)")
+        setState(.importing(progress: 0), for: kind)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.performImport(
+                kind: kind, pickedURL: pickedURL, generation: generation)
+        }
+    }
+
+    /// document picker 本身失败（用户取消不算失败，不改状态）。
+    func importPickerFailed(_ kind: ResourcePackKind, error: Error) {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain,
+           nsError.code == NSUserCancelledError {
+            DiagnosticLog.shared.logPack("\(kind.displayName) 文件导入已取消选择")
+            return
+        }
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 文件选择失败（\(nsError.domain) \(nsError.code)）："
+            + error.localizedDescription)
+        setState(.failed(message: "文件选择失败：\(error.localizedDescription)"),
+                 for: kind)
+    }
+
+    /// 取消导入：代次递增让复制循环退出并清理半成品；
+    /// 不动下载断点（resumeData 保留）。
+    func cancelImport(_ kind: ResourcePackKind) {
+        guard importingKinds.contains(kind) else { return }
+        bumpGeneration(for: kind)
+        importingKinds.remove(kind)
+        DiagnosticLog.shared.logPack("\(kind.displayName) 用户取消文件导入")
+        DispatchQueue.main.async { [weak self] in
+            self?.downloadInfo[kind] = nil
+        }
+        setState(.notDownloaded, for: kind)
+    }
+
+    private func performImport(
+        kind: ResourcePackKind, pickedURL: URL, generation: Int
+    ) {
+        defer {
+            DispatchQueue.main.async { [weak self] in
+                self?.importingKinds.remove(kind)
+            }
+        }
+        let fileManager = FileManager.default
+        // security-scoped 访问：picker 给的 URL 必须 start/stop 配对，
+        // 复制全程持有；返回 false 时也继续尝试（本机文件可能仍可读，
+        // 真不可读会在打开源文件时明确报错）。
+        let scoped = pickedURL.startAccessingSecurityScopedResource()
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 导入源 security-scoped 访问：\(scoped)")
+        defer {
+            if scoped { pickedURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let expected = ResourcePackConfig.expectedBytes(for: kind)
+        let target = partialURL(for: kind)
+        do {
+            // NSFileCoordinator 读协调：iCloud 文件未下载时会等它
+            // 拉下来再读，本机文件直接通过。
+            var coordinatorError: NSError?
+            var importError: Error?
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(
+                readingItemAt: pickedURL, options: .withoutChanges,
+                error: &coordinatorError
+            ) { readableURL in
+                do {
+                    try self.copyImportedFile(
+                        kind: kind, from: readableURL, to: target,
+                        expected: expected, generation: generation)
+                } catch {
+                    importError = error
+                }
+            }
+            if let coordinatorError { throw coordinatorError }
+            if let importError { throw importError }
+        } catch {
+            // 取消导致的退出：状态已由 cancelImport 设置，不覆盖。
+            guard currentGeneration(for: kind) == generation else {
+                try? fileManager.removeItem(at: target)
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 导入已取消，半成品已清理")
+                return
+            }
+            try? fileManager.removeItem(at: target)
+            let nsError = error as NSError
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 文件导入失败（\(nsError.domain) \(nsError.code)）："
+                + error.localizedDescription)
+            DispatchQueue.main.async { [weak self] in
+                self?.downloadInfo[kind] = nil
+            }
+            setState(.failed(message: "导入失败：\(error.localizedDescription)"),
+                     for: kind)
+            return
+        }
+        guard currentGeneration(for: kind) == generation else {
+            try? fileManager.removeItem(at: target)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 导入完成前已被取消，文件已清理")
+            return
+        }
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 文件导入复制完成，开始校验解压")
+        finalizeCompletedPartial(
+            kind: kind, source: "文件导入", stagingURL: target)
+    }
+
+    /// 校验大小 -> 空间预检 -> 8 MiB 分块流式复制 -> 字节数复核。
+    /// 任一步失败抛带明确中文原因的错误。
+    private func copyImportedFile(
+        kind: ResourcePackKind, from source: URL, to target: URL,
+        expected: Int64, generation: Int
+    ) throws {
+        let fileManager = FileManager.default
+        let sourceSize = ((try? fileManager.attributesOfItem(
+            atPath: source.path))?[.size] as? NSNumber)?.int64Value ?? -1
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 导入源文件：\(source.lastPathComponent)，"
+            + "\(sourceSize) 字节（预期 \(expected)），"
+            + "可读 \(fileManager.isReadableFile(atPath: source.path))")
+        guard sourceSize == expected else {
+            throw NSError(domain: "ViceRadio", code: 10, userInfo: [
+                NSLocalizedDescriptionKey:
+                    "文件大小不对（\(sourceSize)/\(expected) 字节），"
+                    + "可能选错了文件，或这个 zip 本身下载不完整。"
+                    + "\(kind == .police ? "警用包应选 police_pack.zip。" : "基础包应选 base_packs.zip。")"])
+        }
+        // 空间预检：复制一份 + 解压后文件同时在盘（同下载口径）。
+        let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
+        let requiredBytes = expected + extractedEstimate + 100_000_000
+        if let available = try? AppPaths.documentsDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
+            let needGB = Double(requiredBytes) / 1_000_000_000
+            let haveGB = Double(available) / 1_000_000_000
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 导入被空间预检拦截：需约 \(needGB) GB，可用约 \(haveGB) GB")
+            throw NSError(domain: "ViceRadio", code: 11, userInfo: [
+                NSLocalizedDescriptionKey: String(
+                    format: "存储空间不足：导入需预留约 %.1f GB，当前可用约 %.1f GB。",
+                    needGB, haveGB)])
+        }
+
+        ensureResourcePacksDirectory(kind: kind)
+        try prepareTargetDirectory(for: target, kind: kind)
+        if fileManager.fileExists(atPath: target.path) {
+            try fileManager.removeItem(at: target)
+        }
+        let created = fileManager.createFile(
+            atPath: target.path, contents: nil,
+            attributes: [.protectionKey: FileProtectionType.none])
+        guard created else {
+            throw NSError(domain: "ViceRadio", code: 12, userInfo: [
+                NSLocalizedDescriptionKey:
+                    "无法在 App 容器创建导入文件（\(target.lastPathComponent)）。"])
+        }
+        let reader: FileHandle
+        do {
+            reader = try FileHandle(forReadingFrom: source)
+        } catch {
+            logSaveFailure(kind: kind, step: "导入打开源文件读", error: error)
+            throw NSError(domain: "ViceRadio", code: 13, userInfo: [
+                NSLocalizedDescriptionKey:
+                    "读不了选中的文件（\(error.localizedDescription)），"
+                    + "请确认文件还在原位置后重新选择。"])
+        }
+        let writer: FileHandle
+        do {
+            writer = try FileHandle(forWritingTo: target)
+        } catch {
+            try? reader.close()
+            logSaveFailure(kind: kind, step: "导入打开目标文件写", error: error)
+            throw error
+        }
+        defer {
+            try? reader.close()
+            try? writer.close()
+        }
+
+        var copied: Int64 = 0
+        let startTime = Date()
+        var lastPublish = Date.distantPast
+        while true {
+            // 取消检查：代次变了立即停，半成品由调用方清理。
+            guard currentGeneration(for: kind) == generation else {
+                throw NSError(domain: "ViceRadio", code: 14, userInfo: [
+                    NSLocalizedDescriptionKey: "导入已取消。"])
+            }
+            let chunk = try reader.read(upToCount: 8 * 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try writer.write(contentsOf: chunk)
+            copied += Int64(chunk.count)
+            // 进度节流约 4 次/秒，避免主队列被刷爆。
+            let now = Date()
+            if now.timeIntervalSince(lastPublish) >= 0.25 {
+                lastPublish = now
+                let fraction = expected > 0
+                    ? Double(copied) / Double(expected) : 0
+                let elapsed = now.timeIntervalSince(startTime)
+                let info = DownloadProgress(
+                    fraction: fraction, bytesWritten: copied,
+                    totalBytes: expected,
+                    bytesPerSecond: elapsed > 0
+                        ? Double(copied) / elapsed : 0)
+                setState(.importing(progress: fraction), for: kind)
+                DispatchQueue.main.async { [weak self] in
+                    self?.downloadInfo[kind] = info
+                }
+            }
+        }
+        try writer.synchronize()
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 导入复制 \(copied)/\(expected) 字节")
+        guard copied == expected else {
+            throw NSError(domain: "ViceRadio", code: 15, userInfo: [
+                NSLocalizedDescriptionKey:
+                    "复制不完整（\(copied)/\(expected) 字节），请重新导入。"])
+        }
+        setState(.importing(progress: 1), for: kind)
     }
 
     /// 发起整包下载任务：useResume 且有 resumeData 时续传，
@@ -961,10 +1210,11 @@ final class ResourcePackManager: NSObject, ObservableObject {
             atPath: stagingURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
         let expected = ResourcePackConfig.expectedBytes(for: kind)
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 下载完成 \(size) 字节（预期 \(expected)，来源：\(source)）")
+            "\(kind.displayName) 文件就绪 \(size) 字节（预期 \(expected)，来源：\(source)）")
         guard size == expected else {
-            setState(.failed(message:
-                "下载不完整（\(size)/\(expected) 字节），请重试从断点续传。"),
+            setState(.failed(message: source == "文件导入"
+                ? "导入文件不完整（\(size)/\(expected) 字节），请重新选择文件导入。"
+                : "下载不完整（\(size)/\(expected) 字节），请重试从断点续传。"),
                 for: kind)
             return
         }
@@ -1048,10 +1298,11 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 "\(kind.displayName) 校验/解压失败（\(source)）：\(detail)")
             if let zipError = error as? ZipExtractorError,
                case .corruptedArchive = zipError {
-                // 损坏包留着没用，删下载文件；提示重新下载。
+                // 损坏包留着没用，删暂存文件；提示重新获取。
                 try? fileManager.removeItem(at: stagingURL)
-                setState(.failed(message:
-                    "\(detail)。文件已损坏，请重新下载。"),
+                setState(.failed(message: source == "文件导入"
+                    ? "\(detail)。导入的 zip 已损坏，请换一份完整文件重新导入。"
+                    : "\(detail)。文件已损坏，请重新下载。"),
                     for: kind)
             } else {
                 // 完整文件保留，点重试会直接再试解压，不重新下载。
