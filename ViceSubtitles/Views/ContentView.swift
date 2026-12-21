@@ -215,7 +215,9 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, windowClass(for: size) == .compact ? 18 : 36)
                     .padding(.top, windowClass(for: size) == .compact ? 64 : 72)
-                    .padding(.bottom, menuVisible ? (windowClass(for: size) == .compact ? 24 : 36) : 36)
+                    // 0.1.23 整体上移：底边多留 40pt，整块视觉重心上移约 20pt。
+                    .padding(.bottom, menuVisible ? (windowClass(for: size) == .compact ? 24 : 36)
+                                                 : (windowClass(for: size) == .compact ? 56 : 76))
                     .frame(width: size.width, height: size.height)
                     .animation(.easeInOut(duration: 0.3), value: windowClass(for: size) == .compact)
                     .animation(.easeInOut(duration: 0.3), value: useSplitLayout)
@@ -340,6 +342,8 @@ struct ContentView: View {
                     if !focusMode {
                         stationPanel(logoSize: min(230, size.width * 0.20), compact: false)
                             .frame(width: stationWidth)
+                            // 0.1.23 左侧图标视觉重心偏低：整列再上移 12pt。
+                            .offset(y: -12)
                             .transition(.opacity)
                     }
                     // 双栏模式（0.1.13）：字幕文本在 660 列内居中，列仍贴左列起点。
@@ -674,6 +678,12 @@ struct ContentView: View {
                             text: libraryTagText(libraryKind),
                             tint: VicePalette.libraryColor(libraryKind))
                 }
+                // 警用（0.1.23）：调度员标签并到「警用对讲」右侧成组，
+                // 与民用「歌曲」+「歌曲名」两个标签并排的排版保持一致。
+                if viewModel.libraryKind == .police,
+                   let speaker = displaySpeaker, !speaker.isEmpty {
+                    speakerTagChip(speaker)
+                }
                 // 广告弱提示（0.1.13，方案 A）：广告轨期间明示「广告」，台名同步半透明；
                 // 台内广告与新闻共用轨道，电台名沿用上一确认电台（见 SubtitleViewModel）。
                 if viewModel.isAdBreak {
@@ -722,6 +732,34 @@ struct ContentView: View {
             tint?.opacity(0.60) ?? chipStroke, lineWidth: 1))
     }
 
+    /// 调度员 chip（0.1.23）：与「警用对讲」同高、同样式并排成一组，
+    /// 中文在前、英文原名小一号弱化，超长截断到 280pt。
+    private func speakerTagChip(_ speaker: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "person.wave.2.fill")
+                .font(.caption2.weight(.bold))
+            if let zh = SpeakerNames.chineseName(for: speaker) {
+                Text(zh)
+                    .font(.caption.weight(.bold))
+                Text(speaker)
+                    .font(.caption2.weight(.medium))
+                    .opacity(0.78)
+            } else {
+                Text(speaker)
+                    .font(.caption.weight(.bold))
+            }
+        }
+        .foregroundColor(foreground)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(Capsule().fill(chipFill))
+        .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1))
+        .frame(maxWidth: 280)
+        .layoutPriority(-1)
+    }
+
     private func libraryTagText(_ kind: LibraryKind) -> String {
         // 点播节目（独立节目）不标「电台」，与台内节目区分。
         if kind == .radio,
@@ -768,18 +806,40 @@ struct ContentView: View {
     ///   - alignment: 面板内文字的行对齐（.center 时前后行/当前行/说话人都居中）。
     ///   - columnAlignment: 660 字幕列在可用区里的摆放；nil 时跟随 alignment
     ///     （居中布局/竖屏居中；两栏横屏传 .leading，让列贴左列起点、文本列内居中）。
+    /// 前奏/等待首句时展示的当前歌曲信息（0.1.23）：从曲名「歌名 — 艺人」拆分；
+    /// 词曲作者库里没有，先展示艺人/演出者。
+    private var preludeSong: (title: String, artist: String?)? {
+        guard viewModel.libraryKind == .music || viewModel.libraryKind == .radio,
+              let raw = viewModel.contentTitle,
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let parts = raw.components(separatedBy: " — ")
+        if parts.count >= 2 {
+            let title = parts[0].trimmingCharacters(in: .whitespaces)
+            let artist = parts.dropFirst().joined(separator: " — ")
+                .trimmingCharacters(in: .whitespaces)
+            return (title, artist.isEmpty ? nil : artist)
+        }
+        return (raw, nil)
+    }
+
+    private var preludeSongTitle: String? { preludeSong?.title }
+
+    private var preludeSongArtist: String? {
+        guard let song = preludeSong else { return nil }
+        return song.artist
+    }
+
     private func subtitlePanel(alignment: HorizontalAlignment,
                                columnAlignment: Alignment? = nil,
                                size: CGSize) -> some View {
         // Equatable 子视图：麦克风电平每 0.15s 刷新时，
         // 字幕内容没变就不重绘，滚动动画不被打断（流畅度优化）。
         SubtitlePanelView(
-            previousLine: viewModel.previousLine,
             currentLine: viewModel.currentLine,
-            nextLine: viewModel.nextLine,
-            speaker: displaySpeaker,
+            pastLines: viewModel.libraryKind == .police
+                ? viewModel.policeHistory : viewModel.pastLines,
+            upcomingLines: viewModel.upcomingLines,
             policeMode: viewModel.libraryKind == .police,
-            policeHistory: viewModel.libraryKind == .police ? viewModel.policeHistory : viewModel.radioHistory,
             fontSize: effectiveFontSize(for: size),
             languageMode: settings.languageMode,
             focusMode: focusMode,
@@ -792,7 +852,9 @@ struct ContentView: View {
             compactHeight: size.height < 560,
             foreground: foreground,
             isLightBackground: isLightBackground,
-            isGap: viewModel.isSubtitleGap)
+            isGap: viewModel.isSubtitleGap,
+            preludeTitle: preludeSongTitle,
+            preludeArtist: preludeSongArtist)
         .equatable()
         // 字幕列限宽 660（3，面板内），列在可用区内按 columnAlignment 摆放。
         .frame(maxWidth: .infinity,
@@ -1118,14 +1180,13 @@ private struct ImmersiveBackgroundView: View, Equatable {
 /// 前/当前/后三行字幕。行切换用弹簧上移+渐隐，
 /// 前后行预留最小高度避免布局跳动；内容不变时父视图刷新不重绘本面板。
 private struct SubtitlePanelView: View, Equatable {
-    let previousLine: SubtitleLine?
     let currentLine: SubtitleLine?
-    let nextLine: SubtitleLine?
-    let speaker: String?
-    /// 警用模式（0.1.17）：上一句区域改为可滚动的历史列表。
+    /// 当前句之前的歌词（0.1.23 歌词流）：音乐取同轨前句、电台取跨轨历史、警用取历史。
+    let pastLines: [SubtitleLine]
+    /// 同轨后续可预览的歌词（警用为空）。
+    let upcomingLines: [SubtitleLine]
+    /// 警用模式（0.1.17）：下一句不可预知，只展示历史；滚动区样式与民用一致。
     let policeMode: Bool
-    /// 警用历史（不含当前句，时间正序）。
-    let policeHistory: [SubtitleLine]
     let fontSize: Double
     let languageMode: SubtitleLanguageMode
     let focusMode: Bool
@@ -1139,20 +1200,21 @@ private struct SubtitlePanelView: View, Equatable {
     let isLightBackground: Bool
     /// 语音间歇：当前句保持显示但弱化，不弹检测字样。
     let isGap: Bool
+    /// 前奏等待页歌曲信息（0.1.23）：歌名 + 艺人（曲名「歌名 — 艺人」拆分）。
+    let preludeTitle: String?
+    let preludeArtist: String?
 
-    /// 警用历史是否贴底（用户上滑翻看更早播报时置 false，新句到达不再强拉回底）。
+    /// 歌词流是否跟随当前句（用户上滑翻看后置 false，新句到达不强拉）。
     @State private var historyPinned = true
-    /// 非贴底期间有新播报到达（底部按钮改文案提示）。
+    /// 非跟随期间有新的当前句到达（右下角按钮改文案提示）。
     @State private var historyHasUnread = false
 
     /// 显式 Equatable：含 @State，合成不再可用；@State 两项不参与比较。
     static func == (lhs: SubtitlePanelView, rhs: SubtitlePanelView) -> Bool {
-        lhs.previousLine == rhs.previousLine
-            && lhs.currentLine == rhs.currentLine
-            && lhs.nextLine == rhs.nextLine
-            && lhs.speaker == rhs.speaker
+        lhs.currentLine == rhs.currentLine
+            && lhs.pastLines == rhs.pastLines
+            && lhs.upcomingLines == rhs.upcomingLines
             && lhs.policeMode == rhs.policeMode
-            && lhs.policeHistory == rhs.policeHistory
             && lhs.fontSize == rhs.fontSize
             && lhs.languageMode == rhs.languageMode
             && lhs.focusMode == rhs.focusMode
@@ -1163,13 +1225,14 @@ private struct SubtitlePanelView: View, Equatable {
             && lhs.foreground == rhs.foreground
             && lhs.isLightBackground == rhs.isLightBackground
             && lhs.isGap == rhs.isGap
+            && lhs.preludeTitle == rhs.preludeTitle
+            && lhs.preludeArtist == rhs.preludeArtist
     }
 
     private var alignment: HorizontalAlignment { centered ? .center : .leading }
 
-    /// 前后槽固定高度防跳、防裁切（4/18）：前后行每语统一限 1 行，
-    /// 双语=中文一行+英文一行，单语=该语言一行；槽高按此留足，
-    /// 空槽与有行同高，行切换布局不跳。
+    /// 前后槽固定高度防跳、防裁切（4/18）：双语=中文一行+英文一行，
+    /// 单语=该语言一行；槽高按此留足。
     private var sideSlotHeight: CGFloat {
         switch languageMode {
         case .bilingual: return CGFloat(fontSize * 2.05 + 8)
@@ -1178,165 +1241,160 @@ private struct SubtitlePanelView: View, Equatable {
         }
     }
 
+    /// 歌词流行模型：带当前态与距当前句的距离（决定缩放/透明度/模糊梯度）。
+    private struct LyricRow: Identifiable {
+        let id: Int64
+        let line: SubtitleLine
+        let isCurrent: Bool
+        let distance: Int
+    }
+
+    private var lyricRows: [LyricRow] {
+        var items = pastLines
+        if let currentLine { items.append(currentLine) }
+        if !policeMode { items.append(contentsOf: upcomingLines) }
+        let curIdx = items.firstIndex(where: { $0.id == currentLine?.id }) ?? 0
+        return items.enumerated().map { idx, line in
+            LyricRow(id: line.id, line: line,
+                     isCurrent: idx == curIdx, distance: abs(idx - curIdx))
+        }
+    }
+
     var body: some View {
-        VStack(alignment: alignment, spacing: compactHeight ? 14 : 24) {
-            // 说话人/调度员（0.1.17）：按 Muse/PandaQ 真机反馈移回面板左上角、
-            // 左对齐，不再夹在上一句与当前句之间。无 speaker 时占位不渲染。
-            if !focusMode, let speaker, !speaker.isEmpty {
-                HStack(spacing: 0) {
-                    speakerPill(speaker)
-                        .padding(.leading, 18)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            // 前后行在小高度窗口隐藏，保当前行完整显示不裁切。
-            if !focusMode, !compactHeight {
-                if true {
-                    policeHistoryView
-                        .frame(height: historyHeight)
-                } else {
-                    Group {
-                        if let previousLine {
-                            subtitleText(for: previousLine, isCurrent: false)
-                                .id(previousLine.id)
-                                .transition(.opacity)
-                        } else {
-                            Color.clear.frame(height: sideSlotHeight)
-                        }
-                    }
-                    .frame(height: sideSlotHeight, alignment: .bottom)
-                    .clipped()
-                }
-            }
-
-            if let currentLine {
+        VStack(alignment: alignment, spacing: compactHeight ? 14 : 20) {
+            if let currentLine, !focusMode, !compactHeight {
+                // 0.1.23 音乐播放器式歌词流：当前句居中，上下句按距离淡出，
+                // 新句到达弹簧滚动；可上下滑动翻看前后歌词。
+                lyricScrollView
+                    .frame(height: lyricHeight)
+            } else if let currentLine {
+                // 专注模式/小高度窗口：只显示当前句，保完整不裁切。
                 subtitleText(for: currentLine, isCurrent: true)
-                .opacity(isGap ? 0.5 : 1)
-                .animation(.easeInOut(duration: 0.35), value: isGap)
-                .id(currentLine.id)
-                .transition(.asymmetric(
-                    insertion: .offset(y: 26).combined(with: .opacity),
-                    removal: .offset(y: -26).combined(with: .opacity)))
+                    .opacity(isGap ? 0.5 : 1)
+                    .animation(.easeInOut(duration: 0.35), value: isGap)
+                    .id(currentLine.id)
+                    .transition(.opacity)
             } else {
-                VStack(alignment: alignment, spacing: 12) {
-                    Image(systemName: isRecognizing ? "ear" : "radio")
-                        .font(.system(size: compactHeight ? 32 : 44, weight: .light))
-                        .foregroundColor(foreground.opacity(0.9))
-                    if isRecognizing {
-                        inputWaveform
-                    }
-                    Text(isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
-                        .font(.system(size: fontSize * 0.9, weight: .bold))
-                        .foregroundColor(foreground)
-                        .multilineTextAlignment(centered ? .center : .leading)
-                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
-                        .font(.subheadline)
-                        .foregroundColor(foreground.opacity(0.78))
-                        .multilineTextAlignment(centered ? .center : .leading)
-                }
-                .transition(.opacity)
-            }
-
-            // 警用实时广播没有可预知的下一条，下一句槽不占位（0.1.17），
-            // 把高度让给历史区与当前句；电台/歌曲仍保留下一句槽。
-            if !focusMode, !compactHeight, !policeMode {
-                Group {
-                    if let nextLine {
-                        subtitleText(for: nextLine, isCurrent: false)
-                            .id(nextLine.id)
-                            .transition(.opacity)
-                    } else {
-                        Color.clear.frame(height: sideSlotHeight)
-                    }
-                }
-                .frame(height: sideSlotHeight, alignment: .top)
-                .clipped()
+                waitingView
             }
         }
         // 字幕列限宽 660（3）：大屏行长不拉满，阅读视线不横扫。
         .frame(maxWidth: 660,
                alignment: centered ? .center : .leading)
-        // 弹簧滚动：新行从下方滑入、旧行上移淡出，不硬切。
-        .animation(.spring(response: 0.48, dampingFraction: 0.92),
-                   value: currentLine?.id)
-        .animation(.easeInOut(duration: 0.3), value: speaker)
         .animation(.easeInOut(duration: 0.3), value: fontSize)
+        .onChange(of: currentLine?.id) { newID in
+            // 切新轨/前奏清空当前句时复位跟随态。
+            if newID == nil {
+                historyPinned = true
+                historyHasUnread = false
+            }
+        }
+        .onChange(of: currentLine?.contentID) { _ in
+            // 换轨（曲目/电台/警用新会话）时恢复自动跟随当前句。
+            historyPinned = true
+            historyHasUnread = false
+        }
     }
 
-    /// 警用历史区高度：约两行弱化字幕，保证能同时看到最近两条并滚动更早的。
-    private var historyHeight: CGFloat { sideSlotHeight * 2 + 6 }
+    /// 歌词流视口高度：约三行窗口（当前句居中 + 上下相邻句各露一行）。
+    private var lyricHeight: CGFloat { sideSlotHeight * 3 + 8 }
 
-    /// 警用历史滚动区（0.1.17）：按时间正序排列，默认贴底显示最近一句；
-    /// 新句到达且用户仍在底部时自动滚到底；用户上滑翻看历史后不再强拉，
-    /// 右下角给「回到底部」按钮（有新播报时提示），点按恢复自动贴底。
-    private var policeHistoryView: some View {
-        ZStack(alignment: .topTrailing) {
-            if policeHistory.isEmpty {
-                Color.clear
-            } else {
-                ScrollViewReader { proxy in
-                    ZStack(alignment: .bottomTrailing) {
-                        ScrollView(.vertical, showsIndicators: true) {
-                            VStack(alignment: alignment, spacing: 18) {
-                                ForEach(policeHistory) { line in
-                                    subtitleText(for: line, isCurrent: false)
-                                        .id(line.id)
-                                }
-                                Color.clear.frame(height: 1).id("policeHistoryBottom")
-                            }
-                            .frame(maxWidth: .infinity,
-                                   alignment: centered ? .center : .leading)
-                            .padding(.vertical, 2)
-                            .padding(.trailing, 6)
-                        }
-                        // 拖动滚动即解除贴底：不拦截 ScrollView 自身滚动。
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 6)
-                                .onChanged { _ in
-                                    if historyPinned { historyPinned = false }
-                                }
-                        )
-                        .onAppear {
-                            // 等一帧布局完成再贴底，避免首次进入贴到旧高度。
-                            DispatchQueue.main.async {
-                                proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
+    /// 统一歌词滚动区（0.1.23）：民用/警用同一组件、同一排版与滚动动效。
+    /// 默认跟随当前句居中；用户拖动即暂停跟随，右下角给「回到当前」按钮。
+    private var lyricScrollView: some View {
+        let rows = lyricRows
+        let currentID = currentLine?.id
+        return ZStack(alignment: .topTrailing) {
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottomTrailing) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: alignment, spacing: 14) {
+                            ForEach(rows) { row in
+                                subtitleText(for: row.line,
+                                             isCurrent: row.isCurrent,
+                                             distance: row.distance)
+                                    .id(row.id)
+                                    .animation(.easeInOut(duration: 0.42),
+                                               value: currentID)
                             }
                         }
-                        .onChange(of: policeHistory.last?.id) { _ in
-                            if historyPinned {
-                                withAnimation(.spring(response: 0.45, dampingFraction: 0.92)) {
-                                    proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
-                                }
-                            } else if !historyHasUnread {
-                                historyHasUnread = true
+                        .frame(maxWidth: .infinity,
+                               alignment: centered ? .center : .leading)
+                        // 首尾各留半屏，首句/末句也能滚到视口正中。
+                        .padding(.vertical, lyricHeight * 0.5)
+                        .padding(.trailing, 6)
+                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { _ in
+                                if historyPinned { historyPinned = false }
+                            }
+                    )
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black, location: 0.14),
+                                .init(color: .black, location: 0.86),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top, endPoint: .bottom))
+                    .onAppear {
+                        // 等一帧布局完成再定位，避免首次进入贴错位置。
+                        DispatchQueue.main.async {
+                            if let currentID {
+                                proxy.scrollTo(currentID, anchor: .center)
                             }
                         }
-                        if !historyPinned {
-                            Button {
-                                historyPinned = true
-                                historyHasUnread = false
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
+                    }
+                    .onChange(of: currentID) { newID in
+                        if historyPinned {
+                            if let newID {
+                                withAnimation(.spring(response: 0.55,
+                                                      dampingFraction: 0.86)) {
+                                    proxy.scrollTo(newID, anchor: .center)
                                 }
-                            } label: {
-                                Text(historyHasUnread ? "有新播报 · 回到底部" : "回到底部")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(foreground.opacity(0.9))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(
-                                        (isLightBackground ? Color.white : Color.black)
-                                            .opacity(0.42)))
                             }
-                            .buttonStyle(.plain)
+                        } else if !historyHasUnread {
+                            historyHasUnread = true
                         }
+                    }
+                    .onChange(of: currentLine?.contentID) { _ in
+                        // 换轨时恢复跟随并立即定位到新轨当前句（不带动画）。
+                        historyPinned = true
+                        historyHasUnread = false
+                        DispatchQueue.main.async {
+                            if let currentID {
+                                proxy.scrollTo(currentID, anchor: .center)
+                            }
+                        }
+                    }
+                    if !historyPinned {
+                        Button {
+                            historyPinned = true
+                            historyHasUnread = false
+                            if let currentID {
+                                withAnimation(.spring(response: 0.5,
+                                                      dampingFraction: 0.88)) {
+                                    proxy.scrollTo(currentID, anchor: .center)
+                                }
+                            }
+                        } label: {
+                            Text(historyHasUnread ? "有新播报 · 回到当前" : "回到当前")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(foreground.opacity(0.9))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(
+                                    (isLightBackground ? Color.white : Color.black)
+                                        .opacity(0.42)))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
-            if policeHistory.count >= 2, historyPinned {
-                Text("上下滑动看历史")
+            if rows.count >= 2, historyPinned {
+                Text(policeMode ? "上下滑动看历史" : "上下滑动看歌词")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(foreground.opacity(0.45))
                     .padding(.horizontal, 6)
@@ -1346,14 +1404,14 @@ private struct SubtitlePanelView: View, Equatable {
                     .allowsHitTesting(false)
             }
         }
-        // 离开警用 / 历史清空时复位贴底状态。
+        // 离开警用 / 列表清空时复位跟随态。
         .onChange(of: policeMode) { mode in
             if !mode {
                 historyPinned = true
                 historyHasUnread = false
             }
         }
-        .onChange(of: policeHistory.isEmpty) { empty in
+        .onChange(of: pastLines.isEmpty) { empty in
             if empty {
                 historyPinned = true
                 historyHasUnread = false
@@ -1361,32 +1419,50 @@ private struct SubtitlePanelView: View, Equatable {
         }
     }
 
-    /// 说话人/调度员胶囊（0.1.17）：无底、细描边、图标与文字小一号
-    /// 并加字距，不抢当前行视觉权重；放在面板左上角左对齐。
-    private func speakerPill(_ speaker: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "person.wave.2.fill")
-                .font(.caption2)
-            if let zh = SpeakerNames.chineseName(for: speaker) {
-                Text(zh)
-                    .font(.footnote.weight(.semibold))
-                    .tracking(0.6)
-                Text(speaker)
-                    .font(.caption2.weight(.medium))
-                    .tracking(0.6)
-                    .opacity(0.75)
+    /// 前奏/等待首句视图（0.1.23）：识别到歌曲但首句未到时，像音乐播放器那样
+    /// 显示歌名与艺人（词曲作者库里无数据），下方保留弱化的聆听提示。
+    @ViewBuilder
+    private var waitingView: some View {
+        VStack(alignment: alignment, spacing: 12) {
+            Image(systemName: isRecognizing ? "ear" : "radio")
+                .font(.system(size: compactHeight ? 32 : 44, weight: .light))
+                .foregroundColor(foreground.opacity(0.9))
+            if isRecognizing {
+                inputWaveform
+            }
+            if isRecognizing, let title = preludeTitle, !title.isEmpty {
+                VStack(alignment: alignment, spacing: 8) {
+                    Text(title)
+                        .font(.system(size: fontSize * 0.95, weight: .bold))
+                        .foregroundColor(foreground)
+                        .multilineTextAlignment(centered ? .center : .leading)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                    if let artist = preludeArtist, !artist.isEmpty {
+                        Text(artist)
+                            .font(.system(size: fontSize * 0.52, weight: .medium))
+                            .foregroundColor(foreground.opacity(0.78))
+                            .multilineTextAlignment(centered ? .center : .leading)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.7)
+                    }
+                }
+                Text("正在聆听外放声音…")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(foreground.opacity(0.68))
+                    .multilineTextAlignment(centered ? .center : .leading)
             } else {
-                Text(speaker)
-                    .font(.footnote.weight(.semibold))
-                    .tracking(0.6)
+                Text(isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
+                    .font(.system(size: fontSize * 0.9, weight: .bold))
+                    .foregroundColor(foreground)
+                    .multilineTextAlignment(centered ? .center : .leading)
+                Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                    .font(.subheadline)
+                    .foregroundColor(foreground.opacity(0.78))
+                    .multilineTextAlignment(centered ? .center : .leading)
             }
         }
-        .foregroundColor(foreground)
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .overlay(Capsule().strokeBorder(
-            foreground.opacity(0.35), lineWidth: 0.75))
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
         .transition(.opacity)
     }
 
@@ -1408,10 +1484,18 @@ private struct SubtitlePanelView: View, Equatable {
         .accessibilityHidden(true)
     }
 
+    /// 单行歌词（0.1.23 重做）：当前句字号加粗保持原样；上下句按距当前句的
+    /// 距离做字号/透明度/轻微模糊梯度（音乐播放器式淡入淡出），同距离样式一致。
     @ViewBuilder
-    private func subtitleText(for line: SubtitleLine, isCurrent: Bool) -> some View {
-        let scale: Double = isCurrent ? 1.0 : 0.74
-        // 前后行配合固定槽高（4/18）：各语言模式统一限 1 行。
+    private func subtitleText(for line: SubtitleLine, isCurrent: Bool,
+                              distance: Int = 0) -> some View {
+        let d = isCurrent ? 0 : max(1, distance)
+        // 相邻句 0.86 倍（原 0.74 偏小），越远越小，最小 0.76。
+        let scale: Double = isCurrent ? 1.0 : max(0.76, 0.86 - Double(d - 1) * 0.025)
+        // 相邻句 0.62 透明，越远越淡，最小 0.26；当前句满亮。
+        let rowOpacity: Double = isCurrent ? 1.0 : max(0.26, 0.62 - Double(d - 1) * 0.10)
+        let blurRadius: CGFloat = d <= 1 ? 0 : min(1.6, CGFloat(d - 1) * 0.55)
+        // 上下句配合固定槽高：各语言模式统一限 1 行。
         let sideLineLimit = 1
         let textAlignment: TextAlignment = centered ? .center : .leading
         VStack(alignment: alignment, spacing: isCurrent ? 8 : 4) {
@@ -1434,7 +1518,7 @@ private struct SubtitlePanelView: View, Equatable {
                                   weight: isCurrent ? .semibold : .regular,
                                   design: .rounded))
                     // 双语当前行英文限 2 行（22），纯英文仍 4 行；
-                    // 前后行统一 1 行（18）。
+                    // 上下句统一 1 行（18）。
                     .lineLimit(isCurrent
                                ? (languageMode == .bilingual ? 2 : 4)
                                : sideLineLimit)
@@ -1444,7 +1528,8 @@ private struct SubtitlePanelView: View, Equatable {
                     .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
             }
         }
-        .opacity(isCurrent ? 1.0 : 0.55)
+        .opacity(rowOpacity)
+        .blur(radius: blurRadius)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }

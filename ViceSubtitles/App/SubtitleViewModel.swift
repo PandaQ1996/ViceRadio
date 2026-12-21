@@ -47,7 +47,12 @@ final class SubtitleViewModel: ObservableObject {
     /// 最近 30 条已播报的警用字幕；警用界面可上下滚动翻看更早的句子。
     @Published private(set) var policeHistory: [SubtitleLine] = []
     @Published private(set) var radioHistory: [SubtitleLine] = []
+    /// 歌词流上下文（0.1.23）：当前句之前的歌词（同轨/跨轨历史）与之后可预览的同轨歌词。
+    @Published private(set) var pastLines: [SubtitleLine] = []
+    @Published private(set) var upcomingLines: [SubtitleLine] = []
     private var radioLineHistory: [SubtitleLine] = []
+    /// 最近一次被接受的匹配时刻（0.1.23 防歌曲/电台 ident 亚秒交替闪跳）。
+    private var lastAcceptedMatchAt: Date?
     private var lastOffsetKey: String?
     private var lastOffsetSeconds: Double = 0
     @Published private(set) var inputLevel: Float = 0
@@ -223,6 +228,11 @@ final class SubtitleViewModel: ObservableObject {
         isAdBreak = false
         policeLineHistory.removeAll()
         policeHistory = []
+        radioLineHistory.removeAll()
+        radioHistory = []
+        pastLines = []
+        upcomingLines = []
+        lastAcceptedMatchAt = nil
         policeMatchCache.removeAll()
         lastPoliceMatchAt = nil
         cachedInfoKey = nil
@@ -387,6 +397,15 @@ final class SubtitleViewModel: ObservableObject {
             cachedInfo = info
         }
         let isTrackChange = infoKey != nil && infoKey != lastDisplayedTrackKey
+        // 0.1.23 防闪跳（0.1.19 日志 21:07:43–21:08:34）：歌曲轨与电台 ident 轨
+        // 亚秒级交替时优先保持歌曲轨，避免歌词/电台 0.5s 反复横跳；真正切台时
+        // 歌曲停止命中，超过 1.2s 后电台 ident 会被正常接受。
+        if let lastKey = lastDisplayedTrackKey, let infoKey, infoKey != lastKey,
+           match.library == .radio, libraryKind == .music,
+           let lastAt = lastAcceptedMatchAt,
+           Date().timeIntervalSince(lastAt) < 1.2 {
+            return
+        }
         var title = match.title ?? info?.title
         var displayEN: String?
         var displayZH: String?
@@ -484,6 +503,7 @@ final class SubtitleViewModel: ObservableObject {
         // 通过筛选才提交状态与上一电台记忆。
         currentMatch = match
         libraryKind = match.library
+        lastAcceptedMatchAt = Date()
         lastDisplayedTrackKey = infoKey ?? lastDisplayedTrackKey
         // 广告弱提示（0.1.13）：只在值变化时写，避免每 step 触发多余刷新。
         if isAdBreak != isAdvert { isAdBreak = isAdvert }
@@ -691,6 +711,30 @@ final class SubtitleViewModel: ObservableObject {
             // 警用短暂空档（current 为空）保留历史不清空，只由离开警用/停止识别清。
         } else if !policeHistory.isEmpty {
             policeHistory = []
+        }
+
+        // 歌词流上下文（0.1.23）：past = 当前句之前，upcoming = 同轨后续可预览。
+        if let current, let store, let trackN = match.trackN {
+            let all = store.cues(trackN: trackN)
+            if let idx = all.firstIndex(where: { $0.id == current.id }) {
+                switch match.library {
+                case .music:
+                    pastLines = Array(all[max(0, idx - 40)..<idx])
+                    upcomingLines = Array(all[(idx + 1)..<min(all.count, idx + 13)])
+                case .radio:
+                    pastLines = Array(radioLineHistory.dropLast().suffix(30))
+                    upcomingLines = Array(all[(idx + 1)..<min(all.count, idx + 6)])
+                case .npc:
+                    pastLines = Array(all[max(0, idx - 10)..<idx])
+                    upcomingLines = Array(all[(idx + 1)..<min(all.count, idx + 6)])
+                case .police:
+                    pastLines = policeHistory
+                    upcomingLines = []
+                }
+            }
+        } else if current == nil, isTrackChange {
+            pastLines = []
+            upcomingLines = []
         }
     }
 
