@@ -277,6 +277,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
     private var pendingResumeRetry: Set<ResourcePackKind> = []
     /// 正在文件导入的包（主线程登记防连点，后台完成时移除）。
     private var importingKinds: Set<ResourcePackKind> = []
+    /// 本次运行已尝试过的 Documents 免选择器导入源（路径），
+    /// 避免失败后每次刷新都自动重试同一文件。
+    private var manualImportAttempted: Set<String> = []
     private var consecutiveFailures: [ResourcePackKind: Int] = [:]
     /// 代次：暂停/取消/手动重启时递增，旧任务回调凭代次不符被忽略。
     private var generations: [ResourcePackKind: Int] = [:]
@@ -361,7 +364,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.7(8)：data task 直写 App 容器 partial，选择器 UIKit 模态，"
+            "资源包模块 0.1.8(9)：data task 直写 App 容器 partial，"
+            + "选择器 asCopy=true 复制模式 + Documents 免选择器兜底，"
             + "不使用系统 downloadTask 临时文件；旧保存路径代码已移除")
         refreshStatesFromDisk()
         // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
@@ -528,6 +532,63 @@ final class ResourcePackManager: NSObject, ObservableObject {
                  for: kind)
     }
 
+    // MARK: - Documents 免选择器导入（兜底通道）
+
+    /// 不依赖系统文件选择器的导入通道：在「文件」App 里把 zip 拷进
+    /// 「我的 iPad > Vice Radio」（本 App 的 Documents，Info.plist 已开
+    /// UIFileSharingEnabled），回到资源包页自动识别并导入。
+    /// 用于真机选择器选中文件后 didPick 永不回调的兜底（iPadOS 16.6 +
+    /// 巨魔安装下，open-in-place 的安全作用域授权未交还；改 asCopy=true
+    /// 后仍不行时就走这条路）。只认大小与 expectedBytes 完全相等的 zip。
+    func scanDocumentsForManualImport() {
+        let fileManager = FileManager.default
+        let docs = AppPaths.documentsDirectory
+        guard let items = try? fileManager.contentsOfDirectory(
+            at: docs,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { return }
+        for url in items where url.pathExtension.lowercased() == "zip" {
+            let key = url.standardizedFileURL.path
+            guard !manualImportAttempted.contains(key) else { continue }
+            let size = ((try? fileManager.attributesOfItem(atPath: url.path))?[.size]
+                as? NSNumber)?.int64Value ?? -1
+            let kind: ResourcePackKind?
+            if size == ResourcePackConfig.expectedBytes(for: .police) {
+                kind = .police
+            } else if size == ResourcePackConfig.expectedBytes(for: .base) {
+                kind = .base
+            } else {
+                kind = nil
+            }
+            guard let kind else {
+                DiagnosticLog.shared.logPack(
+                    "Documents 里的 \(url.lastPathComponent)（\(size) 字节）"
+                    + "与资源包预期大小不符，忽略")
+                continue
+            }
+            if kind == .police, !policePackEnabled {
+                DiagnosticLog.shared.logPack(
+                    "Documents 里发现警用包 \(url.lastPathComponent)，"
+                    + "但警用库开关未开启，跳过")
+                continue
+            }
+            if state(for: kind) == .ready {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 已就绪，忽略 Documents 里的 "
+                    + "\(url.lastPathComponent)（可删除该文件释放空间）")
+                manualImportAttempted.insert(key)
+                continue
+            }
+            guard !state(for: kind).isBusy else { continue }
+            manualImportAttempted.insert(key)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 从 Documents 自动导入 \(url.lastPathComponent)"
+                + "（免选择器兜底通道）")
+            importPack(kind, from: url)
+        }
+    }
+
     /// 取消导入：代次递增让复制循环退出并清理半成品；
     /// 不动下载 partial。
     func cancelImport(_ kind: ResourcePackKind) {
@@ -550,9 +611,28 @@ final class ResourcePackManager: NSObject, ObservableObject {
             }
         }
         let fileManager = FileManager.default
-        // security-scoped 访问：picker 给的 URL 必须 start/stop 配对，
-        // 复制全程持有；返回 false 时也继续尝试（本机文件可能仍可读，
-        // 真不可读会在打开源文件时明确报错）。
+        // asCopy=true 时系统把所选 zip 复制进了本 App 的 tmp 目录；
+        // 导入结束（成功/失败/取消）后删掉这份临时副本，避免残留 2 GB。
+        defer {
+            // asCopy 副本落点因系统版本而异：tmp 或 Documents/Inbox，
+            // 两处都清；Documents 根目录的用户文件（兜底通道）不动。
+            let tmpRoot = fileManager.temporaryDirectory.standardizedFileURL.path
+            let inboxRoot = AppPaths.documentsDirectory
+                .appendingPathComponent("Inbox", isDirectory: true)
+                .standardizedFileURL.path
+            let srcPath = pickedURL.standardizedFileURL.path
+            let targetPath = partialURL(for: kind).standardizedFileURL.path
+            if (srcPath.hasPrefix(tmpRoot) || srcPath.hasPrefix(inboxRoot)),
+               srcPath != targetPath,
+               fileManager.fileExists(atPath: srcPath) {
+                try? fileManager.removeItem(at: pickedURL)
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 已清理选择器临时副本 \(pickedURL.lastPathComponent)")
+            }
+        }
+        // security-scoped 访问：open-in-place 模式的 URL 必须 start/stop 配对，
+        // 复制全程持有；asCopy=true 给的是本 App tmp 内的普通 URL，
+        // 返回 false 属正常，继续走（本机文件可读）。
         let scoped = pickedURL.startAccessingSecurityScopedResource()
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 导入源 security-scoped 访问：\(scoped)")
@@ -567,6 +647,29 @@ final class ResourcePackManager: NSObject, ObservableObject {
             // 拉下来再读，本机文件直接通过。
             var coordinatorError: NSError?
             var importError: Error?
+            // 选择器副本在 App 容器内（tmp/Inbox），无需读协调，
+            // 且后续要 move 它，不能在协调块内移动被协调文件。
+            let tmpRoot = fileManager.temporaryDirectory.standardizedFileURL.path
+            let inboxRoot = AppPaths.documentsDirectory
+                .appendingPathComponent("Inbox", isDirectory: true)
+                .standardizedFileURL.path
+            let srcPath = pickedURL.standardizedFileURL.path
+            if srcPath.hasPrefix(tmpRoot) || srcPath.hasPrefix(inboxRoot) {
+                try copyImportedFile(
+                    kind: kind, from: pickedURL, to: target,
+                    expected: expected, generation: generation)
+                guard currentGeneration(for: kind) == generation else {
+                    try? fileManager.removeItem(at: target)
+                    DiagnosticLog.shared.logPack(
+                        "\(kind.displayName) 导入完成前已被取消，文件已清理")
+                    return
+                }
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 文件导入复制完成，开始校验解压")
+                finalizeCompletedPartial(
+                    kind: kind, source: "文件导入", stagingURL: target)
+                return
+            }
             let coordinator = NSFileCoordinator()
             coordinator.coordinate(
                 readingItemAt: pickedURL, options: .withoutChanges,
@@ -634,9 +737,18 @@ final class ResourcePackManager: NSObject, ObservableObject {
                     + "可能选错了文件，或这个 zip 本身下载不完整。"
                     + "\(kind == .police ? "警用包应选 police_pack.zip。" : "基础包应选 base_packs.zip。")"])
         }
-        // 空间预检：复制一份 + 解压后文件同时在盘（同下载口径）。
+        // asCopy 副本（tmp/Inbox 内）可直接移动成 staging，免二次复制，
+        // 空间峰值少一份 zip；Documents 根目录用户文件只复制不移动。
+        let tmpRoot = fileManager.temporaryDirectory.standardizedFileURL.path
+        let inboxRoot = AppPaths.documentsDirectory
+            .appendingPathComponent("Inbox", isDirectory: true)
+            .standardizedFileURL.path
+        let srcPath = source.standardizedFileURL.path
+        let canMove = srcPath.hasPrefix(tmpRoot) || srcPath.hasPrefix(inboxRoot)
+        // 空间预检：staging zip + 解压后文件同时在盘（同下载口径）；
+        // 可移动时源副本就是 staging，不再额外占一份。
         let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
-        let requiredBytes = expected + extractedEstimate + 100_000_000
+        let requiredBytes = (canMove ? 0 : expected) + extractedEstimate + 100_000_000
         if let available = try? AppPaths.documentsDirectory.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]
         ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
@@ -654,6 +766,19 @@ final class ResourcePackManager: NSObject, ObservableObject {
         try prepareTargetDirectory(for: target, kind: kind)
         if fileManager.fileExists(atPath: target.path) {
             try fileManager.removeItem(at: target)
+        }
+        if canMove {
+            do {
+                try fileManager.moveItem(at: source, to: target)
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 选择器副本已移动为 staging，免二次复制")
+                setState(.importing(progress: 1), for: kind)
+                return
+            } catch {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 移动副本失败，改走流式复制："
+                    + error.localizedDescription)
+            }
         }
         let created = fileManager.createFile(
             atPath: target.path, contents: nil,
@@ -765,7 +890,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             url: ResourcePackConfig.url(for: kind),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 120)
-        request.setValue("ViceRadio/0.1.7", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.1.8", forHTTPHeaderField: "User-Agent")
         // 防代理 gzip 重编码导致落盘字节数与 expectedBytes 不符。
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if existing > 0 {
