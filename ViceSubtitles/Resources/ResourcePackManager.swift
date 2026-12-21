@@ -364,7 +364,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.8(9)：data task 直写 App 容器 partial，"
+            "资源包模块 0.1.9(10)：启动不自动解压/不自动导入，手动触发；data task 直写，"
             + "选择器 asCopy=true 复制模式 + Documents 免选择器兜底，"
             + "不使用系统 downloadTask 临时文件；旧保存路径代码已移除")
         refreshStatesFromDisk()
@@ -373,19 +373,17 @@ final class ResourcePackManager: NSObject, ObservableObject {
         for kind in ResourcePackKind.allCases {
             clearResumeData(for: kind, reason: "改数据流直写，旧断点作废")
         }
-        // 上次下载已完成但解压中途被杀：partial 已完整则续解压。
-        resumePendingExtraction()
-    }
-
-    private func resumePendingExtraction() {
+        // 0.1.9 紧急修复：启动绝不自动解压。0.1.8 导入 2GB 包闪退后，
+        // 完整 partial 留在盘上，每次启动 resumePendingExtraction 自动
+        // 重进解压再崩，形成闪退循环、覆盖重装也无效（数据保留）。
+        // 现只记录，状态由 refreshStatesFromDisk 置 paused(1)，
+        // 用户在资源包页手动点「继续下载」才解压。
         for kind in ResourcePackKind.allCases
-        where !state(for: kind).isBusy && state(for: kind) != .ready {
-            guard partialBytes(for: kind)
-                    == ResourcePackConfig.expectedBytes(for: kind)
-            else { continue }
+        where partialBytes(for: kind)
+            == ResourcePackConfig.expectedBytes(for: kind)
+            && !isReadyOnDisk(kind) {
             DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 发现完整下载文件，续上次未完成的解压")
-            finalizeCompletedPartial(kind: kind, source: "续解压")
+                "\(kind.displayName) 完整文件在盘，等待手动继续解压（启动不自动处理）")
         }
     }
 
@@ -665,9 +663,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
                     return
                 }
                 DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 文件导入复制完成，开始校验解压")
-                finalizeCompletedPartial(
-                    kind: kind, source: "文件导入", stagingURL: target)
+                    "\(kind.displayName) 文件导入复制完成，等待手动点继续解压")
+                setState(.paused(progress: 1), for: kind)
                 return
             }
             let coordinator = NSFileCoordinator()
@@ -712,9 +709,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
             return
         }
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 文件导入复制完成，开始校验解压")
-        finalizeCompletedPartial(
-            kind: kind, source: "文件导入", stagingURL: target)
+            "\(kind.displayName) 文件导入复制完成，等待手动点继续解压")
+        setState(.paused(progress: 1), for: kind)
     }
 
     /// 校验大小 -> 空间预检 -> 8 MiB 分块流式复制 -> 字节数复核。
