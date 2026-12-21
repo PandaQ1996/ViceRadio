@@ -154,10 +154,13 @@ final class AudioCapture: ObservableObject {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            // 只录不放：.record 类别。mode 用 .default 保留系统 AGC，
-            // 有利于听清外放声音；若指纹引擎对处理敏感，再 A/B 试 .measurement
-            // （关闭系统处理、增益更低）。TODO(实测)：两种 mode 对识别率的影响。
-            try session.setCategory(.record, mode: .default, options: [])
+            // 麦克风模式（标准/语音凸显/宽谱）在 iPadOS 16.6 只对
+            // 通话类会话开放：.record+.default 时控制中心显示不可用
+            // （2026-12-21 真机实测）。改 .playAndRecord+.videoChat
+            // 声明通话类采集，控制中心即可选宽谱（外放识别推荐，
+            // 环境声不滤除）/语音凸显。defaultToSpeaker 防输出走听筒。
+            try session.setCategory(.playAndRecord, mode: .videoChat,
+                                    options: [.defaultToSpeaker, .allowBluetooth])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             throw AudioCaptureError.underlying("配置音频会话失败：\(error.localizedDescription)")
