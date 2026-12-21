@@ -152,6 +152,32 @@ extension Color {
     }
 }
 
+/// 识别源（借鉴 ViceFrequency 0.3.4）：全部 / 仅基础包 / 仅警用无线电。
+enum RecognitionSource: String, CaseIterable, Identifiable {
+    case all
+    case base
+    case police
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .all: return "全部"
+        case .base: return "基础资源包"
+        case .police: return "警用无线电"
+        }
+    }
+
+    /// 该源是否接受某库的匹配事件。
+    func accepts(_ library: LibraryKind) -> Bool {
+        switch self {
+        case .all: return true
+        case .base: return library != .police
+        case .police: return library == .police
+        }
+    }
+}
+
 /// 全局用户设置，持久化到 UserDefaults。
 final class AppSettings: ObservableObject {
     private enum Keys {
@@ -163,6 +189,8 @@ final class AppSettings: ObservableObject {
         static let backgroundPreset = "settings.backgroundPreset"
         static let customBackgroundHex = "settings.customBackgroundHex"
         static let hasSeenOnboarding = "settings.hasSeenOnboarding"
+        static let recognitionSource = "settings.recognitionSource"
+        static let stationFilterEN = "settings.stationFilterEN"
     }
 
     /// 字幕字号（英文行基准，中文行按比例缩放）。范围见 fontSizeRange。
@@ -203,6 +231,24 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(hasSeenOnboarding, forKey: Keys.hasSeenOnboarding) }
     }
 
+    /// 识别源：全部（默认）/ 仅基础包 / 仅警用无线电。
+    /// ViewModel 与 Native 引擎经 UserDefaults 同键读取，识别中切换即时过滤，
+    /// 警用库挂载与否在下次开始识别时生效。
+    @Published var recognitionSource: RecognitionSource {
+        didSet { UserDefaults.standard.set(recognitionSource.rawValue, forKey: Keys.recognitionSource) }
+    }
+
+    /// 电台/频道筛选（英文原名，nil=全部频道，默认）。
+    @Published var stationFilterEN: String? {
+        didSet {
+            if let stationFilterEN {
+                UserDefaults.standard.set(stationFilterEN, forKey: Keys.stationFilterEN)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Keys.stationFilterEN)
+            }
+        }
+    }
+
     static let fontSizeRange: ClosedRange<Double> = 18...56
 
     init() {
@@ -220,5 +266,10 @@ final class AppSettings: ObservableObject {
             hexString: defaults.string(forKey: Keys.customBackgroundHex) ?? "")
             ?? Color(red: 0.16, green: 0.04, blue: 0.28)
         hasSeenOnboarding = defaults.bool(forKey: Keys.hasSeenOnboarding)
+        recognitionSource = RecognitionSource(
+            rawValue: defaults.string(forKey: Keys.recognitionSource) ?? "") ?? .all
+        let storedFilter = defaults.string(forKey: Keys.stationFilterEN)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        stationFilterEN = (storedFilter?.isEmpty == false) ? storedFilter : nil
     }
 }

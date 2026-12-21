@@ -192,6 +192,8 @@ final class SubtitleViewModel: ObservableObject {
     /// 映射到的歌与 DJ 串场会更新它（切台跟随，V4）。
     private var lastRadioStationEN: String?
     private var lastRadioStationZH: String?
+    /// 上次被筛选过滤的内容键，日志去重（避免每 step 刷屏）。
+    private var lastFilteredKey: String?
 
     private func observeInputLevel() {
         levelTimer?.invalidate()
@@ -213,8 +215,15 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func handleMatch(_ match: RecognitionMatch) {
-        currentMatch = match
-        libraryKind = match.library
+        // 识别源筛选（全部/基础包/警用）：不符的匹配直接忽略，
+        // 保留上一行字幕；识别中切换设置即时生效。
+        let recognitionSource = RecognitionSource(
+            rawValue: UserDefaults.standard.string(
+                forKey: "settings.recognitionSource") ?? "") ?? .all
+        guard recognitionSource.accepts(match.library) else {
+            logFiltered(match, reason: "识别源=\(recognitionSource.displayName)")
+            return
+        }
 
         // 真引擎事件带 trackN，按库查对应字幕库；Mock 演示无 trackN，
         // 走内置演示字幕。
@@ -238,8 +247,6 @@ final class SubtitleViewModel: ObservableObject {
                     english: en, chinese: info?.stationNameZH)
                 displayEN = split.en
                 displayZH = split.zh
-                lastRadioStationEN = split.en
-                lastRadioStationZH = split.zh
             } else {
                 displayEN = lastRadioStationEN
                 displayZH = lastRadioStationZH
@@ -258,8 +265,6 @@ final class SubtitleViewModel: ObservableObject {
                 let split = StationNames.splitName(english: chosen, chinese: nil)
                 displayEN = split.en
                 displayZH = split.zh
-                lastRadioStationEN = split.en
-                lastRadioStationZH = split.zh
             } else {
                 displayEN = lastRadioStationEN
                 displayZH = lastRadioStationZH
@@ -271,6 +276,42 @@ final class SubtitleViewModel: ObservableObject {
             displayZH = lastRadioStationZH
         }
         if title == nil { title = info?.title }
+
+        // 电台/频道筛选（nil=全部）：只显示指定频道。
+        // 警用对讲不属于任何频道，设了筛选时一并过滤；
+        // 广告/新闻/NPC 沿用上一确认电台判断（切台后由 DJ/歌曲纠正）。
+        if let filterEN = UserDefaults.standard.string(
+                forKey: "settings.stationFilterEN"),
+           !filterEN.trimmingCharacters(in: .whitespaces).isEmpty {
+            let passes = match.library != .police
+                && displayEN.map {
+                    StationNames.normalizedKey($0)
+                        == StationNames.normalizedKey(filterEN)
+                } == true
+            guard passes else {
+                logFiltered(
+                    match,
+                    reason: "频道筛选=\(filterEN)，当前=\(displayEN ?? "未识别")")
+                if isRecognizing {
+                    statusText = "筛选中：只看 \(StationNames.chineseName(for: filterEN) ?? filterEN)"
+                }
+                return
+            }
+        }
+
+        // 通过筛选才提交状态与上一电台记忆。
+        currentMatch = match
+        libraryKind = match.library
+        if match.library == .radio || match.library == .music,
+           let displayEN {
+            lastRadioStationEN = displayEN
+            lastRadioStationZH = displayZH
+        }
+        lastFilteredKey = nil
+        if isRecognizing, statusText.hasPrefix("筛选中") {
+            statusText = engineKind == .mock
+                ? "演示识别中（Mock 引擎，麦克风电平为真实输入）" : "识别中"
+        }
         let stationName: String? = {
             switch (displayZH, displayEN) {
             case let (zh?, en?) where zh != en: return "\(zh)（\(en)）"
@@ -336,5 +377,13 @@ final class SubtitleViewModel: ObservableObject {
             previousLine = nil
             nextLine = nil
         }
+    }
+
+    /// 被识别源/频道筛选过滤的匹配：只记日志（去重），不更新字幕。
+    private func logFiltered(_ match: RecognitionMatch, reason: String) {
+        let key = "\(match.library.rawValue):\(match.trackN ?? -1):\(reason)"
+        guard key != lastFilteredKey else { return }
+        lastFilteredKey = key
+        diagnosticLog.log("FILTER", "已过滤 \(match.contentID) \(reason)")
     }
 }
