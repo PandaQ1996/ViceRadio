@@ -1172,7 +1172,7 @@ private struct SubtitlePanelView: View, Equatable {
     /// 空槽与有行同高，行切换布局不跳。
     private var sideSlotHeight: CGFloat {
         switch languageMode {
-        case .bilingual: return CGFloat(fontSize * 1.90 + 8)
+        case .bilingual: return CGFloat(fontSize * 2.05 + 8)
         case .chineseOnly: return CGFloat(fontSize * 1.20 + 4)
         case .englishOnly: return CGFloat(fontSize * 0.90 + 4)
         }
@@ -1185,6 +1185,7 @@ private struct SubtitlePanelView: View, Equatable {
             if !focusMode, let speaker, !speaker.isEmpty {
                 HStack(spacing: 0) {
                     speakerPill(speaker)
+                        .padding(.leading, 18)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1278,7 +1279,7 @@ private struct SubtitlePanelView: View, Equatable {
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView(.vertical, showsIndicators: true) {
-                            VStack(alignment: alignment, spacing: 10) {
+                            VStack(alignment: alignment, spacing: 18) {
                                 ForEach(policeHistory) { line in
                                     subtitleText(for: line, isCurrent: false)
                                         .id(line.id)
@@ -1305,7 +1306,7 @@ private struct SubtitlePanelView: View, Equatable {
                         }
                         .onChange(of: policeHistory.last?.id) { _ in
                             if historyPinned {
-                                withAnimation(.easeOut(duration: 0.25)) {
+                                withAnimation(.spring(response: 0.45, dampingFraction: 0.92)) {
                                     proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
                                 }
                             } else if !historyHasUnread {
@@ -1409,7 +1410,7 @@ private struct SubtitlePanelView: View, Equatable {
 
     @ViewBuilder
     private func subtitleText(for line: SubtitleLine, isCurrent: Bool) -> some View {
-        let scale: Double = isCurrent ? 1.0 : 0.62
+        let scale: Double = isCurrent ? 1.0 : 0.74
         // 前后行配合固定槽高（4/18）：各语言模式统一限 1 行。
         let sideLineLimit = 1
         let textAlignment: TextAlignment = centered ? .center : .leading
@@ -1443,7 +1444,7 @@ private struct SubtitlePanelView: View, Equatable {
                     .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
             }
         }
-        .opacity(isCurrent ? 1.0 : 0.42)
+        .opacity(isCurrent ? 1.0 : 0.55)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }

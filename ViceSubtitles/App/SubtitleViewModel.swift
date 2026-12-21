@@ -644,7 +644,20 @@ final class SubtitleViewModel: ObservableObject {
         // 「上一句」，改用跨轨历史里最近一条播报做弱化前行；「下一句」是实时
         // 广播、库里没有可预知的内容，nextLine 保持同轨结果（通常空），
         // 下一句识别到后按与电台相同的弹簧动画滚成当前行。
+        // 语句遗漏修复（0.1.22）：晚锁定或位置跳跃时，同轨当前句之前的
+        // cue 已播过却从未显示，全部回填进历史，不再漏句。
+        var skippedLines: [SubtitleLine] = []
+        if let current, let store, let trackN = match.trackN {
+            let all = store.cues(trackN: trackN)
+            if let idx = all.firstIndex(where: { $0.id == current.id }), idx > 0 {
+                skippedLines = Array(all[..<idx])
+            }
+        }
         if match.library != .police, let current {
+            for line in skippedLines where radioLineHistory.last?.id != line.id {
+                radioLineHistory.removeAll { $0.id == line.id }
+                radioLineHistory.append(line)
+            }
             if radioLineHistory.last?.id != current.id {
                 radioLineHistory.removeAll { $0.id == current.id }
                 radioLineHistory.append(current)
@@ -655,6 +668,10 @@ final class SubtitleViewModel: ObservableObject {
         }
         if match.library == .police {
             if let current, let trackN = match.trackN {
+                for line in skippedLines where policeLineHistory.last?.line.id != line.id {
+                    policeLineHistory.removeAll { $0.line.id == line.id }
+                    policeLineHistory.append((trackN: trackN, line: line))
+                }
                 if policeLineHistory.last?.line.id != current.id {
                     policeLineHistory.removeAll { $0.line.id == current.id }
                     policeLineHistory.append((trackN: trackN, line: current))
