@@ -26,7 +26,7 @@ struct ResourcePackView: View {
             } header: {
                 Text("警用对讲库")
             } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 文件时，可点「从文件导入」直接导入，不用重新下载。")
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择；若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Radio」文件夹，回到本页会自动识别导入。")
             }
 
             Section("存储") {
@@ -65,6 +65,9 @@ struct ResourcePackView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             resourcePackManager.refreshStatesFromDisk()
+            // 兜底导入通道：用户把 zip 拷进「文件 > 我的 iPad > Vice Radio」
+            // 后回到本页即自动识别（不依赖系统选择器）。
+            resourcePackManager.scanDocumentsForManualImport()
         }
     }
 
@@ -300,18 +303,37 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
             release()
             return
         }
-        // asCopy=false：2 GB 大包不让系统再复制一份，只拿安全作用域 URL；
-        // importPack 内 start/stop 访问并分块复制带进度。
+        // asCopy=true（复制/导入模式）：系统把所选 zip 复制进本 App 的
+        // tmp 目录，再交回一个普通本地 URL，不依赖安全作用域授权。
+        // 0.1.7(8) 用 asCopy=false（原地打开），真机实测选中文件后
+        // didPick 永不回调、仅取消回调正常——开权限的授权交还在这台
+        // iPadOS 16.6 + 巨魔安装机器上没有发生，故改复制模式。
+        // 代价：系统先复制一份（2 GB 需约 2 GB 临时空间，耗时数秒到数十秒，
+        // 期间界面似乎没反应属正常）；导入结束后 performImport 会删掉副本。
         // 类型给 .zip + .data：部分下载器存的 zip MIME 不标准，
-        // 只认 .zip 会在选择器里灰掉选不了；错文件由魔数 + zip 校验拦截。
+        // 只认 .zip 会在选择器里灰掉选不了；错文件由大小 + zip 校验拦截。
+        // 空间预检：asCopy 先复制一份 zip 进容器，之后解压再占一份，
+        // 峰值约 zip + 解压后大小；不足时系统复制可能静默失败，
+        // 提前在日志里说清（仍弹出选择器，用户可先清空间再选）。
+        let expected = ResourcePackConfig.expectedBytes(for: kind)
+        let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
+        let requiredBytes = expected + extractedEstimate + 100_000_000
+        if let available = try? AppPaths.documentsDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 导入空间可能不足：需约 "
+                + "\(Double(requiredBytes) / 1_000_000_000) GB，可用约 "
+                + "\(Double(available) / 1_000_000_000) GB")
+        }
         let controller = UIDocumentPickerViewController(
-            forOpeningContentTypes: [.zip, .data], asCopy: false)
+            forOpeningContentTypes: [.zip, .data], asCopy: true)
         controller.delegate = self
         controller.allowsMultipleSelection = false
         // iPad 全屏模态，避开 formSheet/pageSheet 下的回调兼容问题。
         controller.modalPresentationStyle = .fullScreen
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 弹出文件选择器（UIKit 模态 present）")
+            "\(kind.displayName) 弹出文件选择器（UIKit 模态 present，asCopy=true 复制模式）")
         presenter.present(controller, animated: true)
     }
 
@@ -329,7 +351,8 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
             return
         }
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 已选择导入文件 \(url.lastPathComponent)")
+            "\(kind.displayName) 已选择导入文件 \(url.lastPathComponent)"
+            + " 路径=\(url.path)")
         onPick(url)
         release()
     }
