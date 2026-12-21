@@ -694,9 +694,87 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     // MARK: - 下载完成与解压
 
+    /// 把下载临时文件同步落盘到暂存位置（必须在
+    /// didFinishDownloadingTo 回调返回前完成，返回后系统删临时文件）。
+    ///
+    /// 真机实证（2026-12-21）：moveItem 偶发报
+    /// “couldn't be moved because you don't have permission to
+    /// access ResourcePacks”，整包下完却保存失败。move 失败时
+    /// 改分块 copy（8 MiB 一块，不占内存）再删源文件；
+    /// 目标被占用删不掉时换暂存名落盘。源/目标/错误码全记日志。
+    private func moveDownloadedFile(
+        from location: URL, kind: ResourcePackKind
+    ) throws -> URL {
+        let fileManager = FileManager.default
+        let directory = AppPaths.resourcePacksDirectory
+        let destination = partialURL(for: kind)
+        try fileManager.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.none])
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 保存下载文件：源 \(location.path)，"
+            + "目标 \(destination.path)，"
+            + "目标目录可写 \(fileManager.isWritableFile(atPath: directory.path))，"
+            + "旧目标存在 \(fileManager.fileExists(atPath: destination.path))")
+        if fileManager.fileExists(atPath: destination.path) {
+            do {
+                try fileManager.removeItem(at: destination)
+            } catch {
+                let nsError = error as NSError
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 删除旧暂存文件失败"
+                    + "（\(nsError.domain) \(nsError.code)）："
+                    + error.localizedDescription)
+            }
+        }
+        // 目标仍被占用：换暂存名，避免整包白下。
+        let target = fileManager.fileExists(atPath: destination.path)
+            ? directory.appendingPathComponent(
+                "\(kind.directoryName).staging.zip")
+            : destination
+        if target != destination {
+            try? fileManager.removeItem(at: target)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 目标被占用，改存 \(target.path)")
+        }
+        do {
+            try fileManager.moveItem(at: location, to: target)
+            return target
+        } catch {
+            let nsError = error as NSError
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) move 失败"
+                + "（\(nsError.domain) \(nsError.code)）："
+                + error.localizedDescription
+                + "；改分块 copy")
+        }
+        // copy 兜底：流式分块，2 GB 不进内存。
+        fileManager.createFile(atPath: target.path, contents: nil)
+        let reader = try FileHandle(forReadingFrom: location)
+        let writer = try FileHandle(forWritingTo: target)
+        defer {
+            try? reader.close()
+            try? writer.close()
+        }
+        while true {
+            let chunk = try reader.read(upToCount: 8 * 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try writer.write(contentsOf: chunk)
+        }
+        try writer.synchronize()
+        try? fileManager.removeItem(at: location)
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) copy 兜底保存完成：\(target.path)")
+        return target
+    }
+
     /// partial 已完整：校验字节数后进解压。
-    private func finalizeCompletedPartial(kind: ResourcePackKind, source: String) {
-        let size = partialBytes(for: kind)
+    private func finalizeCompletedPartial(
+        kind: ResourcePackKind, source: String, stagingURL: URL? = nil
+    ) {
+        let stagingURL = stagingURL ?? partialURL(for: kind)
+        let size = ((try? FileManager.default.attributesOfItem(
+            atPath: stagingURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
         let expected = ResourcePackConfig.expectedBytes(for: kind)
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 下载完成 \(size) 字节（预期 \(expected)，来源：\(source)）")
@@ -709,7 +787,6 @@ final class ResourcePackManager: NSObject, ObservableObject {
         clearResumeData(for: kind, reason: "下载完成")
         consecutiveFailures[kind] = 0
         let generation = currentGeneration(for: kind)
-        let stagingURL = partialURL(for: kind)
         setState(.extracting(progress: 0), for: kind)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.extractAndVerify(
@@ -924,19 +1001,23 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
             return
         }
         do {
-            let fileManager = FileManager.default
-            try fileManager.createDirectory(
-                at: AppPaths.resourcePacksDirectory,
-                withIntermediateDirectories: true)
-            try? fileManager.removeItem(at: partialURL(for: kind))
-            try fileManager.moveItem(at: location, to: partialURL(for: kind))
+            // 同步落盘（move，失败分块 copy 兜底），
+            // 回调返回后系统会删临时文件，不能异步。
+            let stagingURL = try moveDownloadedFile(from: location, kind: kind)
             activeTasks[kind] = nil
             clearResumeData(for: kind, reason: "下载完成")
             consecutiveFailures[kind] = 0
             DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 整包下载完成 \(tempSize) 字节")
-            finalizeCompletedPartial(kind: kind, source: "下载")
+                "\(kind.displayName) 整包下载完成 \(tempSize) 字节，"
+                + "已保存到 \(stagingURL.path)")
+            finalizeCompletedPartial(
+                kind: kind, source: "下载", stagingURL: stagingURL)
         } catch {
+            let nsError = error as NSError
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 保存下载文件失败"
+                + "（\(nsError.domain) \(nsError.code)）："
+                + error.localizedDescription)
             handleDownloadFailure(
                 kind: kind,
                 reason: "保存下载文件失败：\(error.localizedDescription)")
