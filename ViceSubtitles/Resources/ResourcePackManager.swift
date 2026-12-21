@@ -201,7 +201,9 @@ enum ResourcePackState: Equatable {
         case .notDownloaded: return "未下载"
         case .downloading(let progress): return "下载中 \(Int(progress * 100))%"
         case .importing(let progress): return "导入中 \(Int(progress * 100))%"
-        case .paused(let progress): return "已暂停 \(Int(progress * 100))%，可继续下载"
+        case .paused(let progress):
+            return progress >= 1 ? "文件已完整，等待解压"
+                : "已暂停 \(Int(progress * 100))%，可继续下载"
         case .extracting(let progress): return "解压中 \(Int(progress * 100))%"
         case .ready: return "已就绪"
         case .failed(let message): return "失败：\(message)"
@@ -364,9 +366,10 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.9(10)：启动不自动解压/不自动导入，手动触发；data task 直写，"
+            "资源包模块 0.1.10(11)：inflate 固定缓冲区修复 memmove 越界；启动不自动解压/不自动导入，手动触发；data task 直写，"
             + "选择器 asCopy=true 复制模式 + Documents 免选择器兜底，"
             + "不使用系统 downloadTask 临时文件；旧保存路径代码已移除")
+        cleanupStartupArtifacts()
         refreshStatesFromDisk()
         // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
         // 2026-12-21 真机实证），清掉，续传只认 partial 文件大小。
@@ -377,7 +380,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 完整 partial 留在盘上，每次启动 resumePendingExtraction 自动
         // 重进解压再崩，形成闪退循环、覆盖重装也无效（数据保留）。
         // 现只记录，状态由 refreshStatesFromDisk 置 paused(1)，
-        // 用户在资源包页手动点「继续下载」才解压。
+        // 用户在资源包页手动点「开始解压」才解压。
         for kind in ResourcePackKind.allCases
         where partialBytes(for: kind)
             == ResourcePackConfig.expectedBytes(for: kind)
@@ -406,6 +409,75 @@ final class ResourcePackManager: NSObject, ObservableObject {
         case .police:
             return AppPaths.locatePacks(
                 in: AppPaths.packDirectory(for: .police))[.police] != nil
+        }
+    }
+
+
+    /// 解压未完成标记：解压开始时写入，成功/失败/取消时删除；
+    /// 若崩溃，下次启动凭此标记知道上次解压未完成并清理 .tmp。
+    private func extractionMarkerURL(for kind: ResourcePackKind) -> URL {
+        AppPaths.resourcePacksDirectory
+            .appendingPathComponent("\(kind.directoryName).extracting")
+    }
+
+    /// 启动清理（P1）：新进程里不可能有解压在跑，残留的 .tmp
+    /// 半成品、解压标记、选择器 asCopy 临时副本都是上次崩溃/
+    /// 中断的遗留，删掉释放空间；完整 staging zip 不动，状态置
+    /// paused(1) 等手动「开始解压」（保留 0.1.9 不自动解压）。
+    /// 同时记录可用空间，排障时先看是不是空间问题。
+    private func cleanupStartupArtifacts() {
+        let fileManager = FileManager.default
+        for kind in ResourcePackKind.allCases {
+            let marker = extractionMarkerURL(for: kind)
+            let tempDestination = AppPaths.resourcePacksDirectory
+                .appendingPathComponent("\(kind.directoryName).tmp", isDirectory: true)
+            if fileManager.fileExists(atPath: marker.path) {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 检测到上次解压未完成标记，清理半成品；"
+                    + "完整文件保留，等待手动点「开始解压」")
+                try? fileManager.removeItem(at: marker)
+            }
+            if fileManager.fileExists(atPath: tempDestination.path) {
+                try? fileManager.removeItem(at: tempDestination)
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 已清理启动残留解压半成品 \(kind.directoryName).tmp")
+            }
+        }
+        // 选择器 asCopy 临时副本：tmp 内全部 zip、Documents/Inbox 内
+        // 与预期大小相等的 zip（Documents 根目录用户文件不动）。
+        var cleanedBytes: Int64 = 0
+        var cleanedCount = 0
+        let expectedSizes = Set(ResourcePackKind.allCases.map {
+            ResourcePackConfig.expectedBytes(for: $0)
+        })
+        let scanRoots: [(URL, Bool)] = [
+            (fileManager.temporaryDirectory, false),
+            (AppPaths.documentsDirectory
+                .appendingPathComponent("Inbox", isDirectory: true), true),
+        ]
+        for (rootURL, sizeMustMatch) in scanRoots {
+            let items = (try? fileManager.contentsOfDirectory(
+                at: rootURL, includingPropertiesForKeys: [.fileSizeKey],
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants])) ?? []
+            for url in items where url.pathExtension.lowercased() == "zip" {
+                let size = ((try? fileManager.attributesOfItem(atPath: url.path))?[.size]
+                    as? NSNumber)?.int64Value ?? 0
+                if sizeMustMatch, !expectedSizes.contains(size) { continue }
+                if (try? fileManager.removeItem(at: url)) != nil {
+                    cleanedBytes += size
+                    cleanedCount += 1
+                }
+            }
+        }
+        if cleanedCount > 0 {
+            DiagnosticLog.shared.logPack(
+                "启动清理选择器临时副本 \(cleanedCount) 个，释放 \(cleanedBytes) 字节")
+        }
+        if let available = try? AppPaths.documentsDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage {
+            DiagnosticLog.shared.logPack(
+                "启动可用空间约 \(Double(available) / 1_000_000_000) GB（\(available) 字节）")
         }
     }
 
@@ -886,7 +958,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             url: ResourcePackConfig.url(for: kind),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 120)
-        request.setValue("ViceRadio/0.1.8", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.1.10", forHTTPHeaderField: "User-Agent")
         // 防代理 gzip 重编码导致落盘字节数与 expectedBytes 不符。
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if existing > 0 {
@@ -1185,16 +1257,63 @@ final class ResourcePackManager: NSObject, ObservableObject {
         let destination = AppPaths.packDirectory(for: kind)
         let tempDestination = AppPaths.resourcePacksDirectory
             .appendingPathComponent("\(kind.directoryName).tmp", isDirectory: true)
+        // 解压未完成标记：崩溃时留盘，下次启动据此清理并提示手动重试；
+        // 正常成功/失败/取消都由 defer 删除。
+        let markerURL = extractionMarkerURL(for: kind)
+        defer { try? fileManager.removeItem(at: markerURL) }
         do {
             let summary = try ZipExtractor.validate(zipAt: stagingURL)
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) zip 校验通过（\(source)）：\(summary.entries) 个条目，"
                 + "解压约 \(summary.uncompressedBytes) 字节，开始解压")
             try? fileManager.removeItem(at: tempDestination)
-            try ZipExtractor.extract(zipAt: stagingURL, to: tempDestination) { progress in
-                guard self.currentGeneration(for: kind) == generation else { return }
-                self.setState(.extracting(progress: progress), for: kind)
+            // 解压前空间预检（P0）：解压后文件 + 余量，staging zip
+            // 已在盘不重复计；不足时保留完整文件，提示清空间后重试，
+            // 不解压到一半写满磁盘崩溃。
+            let requiredBytes = Int64(clamping: summary.uncompressedBytes)
+                + 100_000_000
+            if let available = try? AppPaths.documentsDirectory.resourceValues(
+                forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+            ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
+                let needGB = Double(requiredBytes) / 1_000_000_000
+                let haveGB = Double(available) / 1_000_000_000
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 解压被空间预检拦截：需约 \(needGB) GB，"
+                    + "可用约 \(haveGB) GB，完整文件保留")
+                throw NSError(domain: "ViceRadio", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: String(
+                        format: "存储空间不足：解压需预留约 %.1f GB，当前可用约 %.1f GB。"
+                            + "完整文件已保留，清出空间后点重试即可解压，不用重新下载/导入。",
+                        needGB, haveGB)])
             }
+            if let available = try? AppPaths.documentsDirectory.resourceValues(
+                forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+            ).volumeAvailableCapacityForImportantUsage {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 解压前可用空间约 "
+                    + "\(Double(available) / 1_000_000_000) GB，开始解压")
+            }
+            ensureResourcePacksDirectory(kind: kind)
+            try? "\(Date())\n".write(
+                to: markerURL, atomically: true, encoding: .utf8)
+            // 进度节流 ≤4 次/秒（P0）：解压回调按 512 KiB 分块触发，
+            // 每次都刷 @Published 会塞爆主队列；检查点日志由
+            // ZipExtractor 按条目/每 64 MiB 回调，不受节流影响。
+            var lastExtractPublish = Date.distantPast
+            try ZipExtractor.extract(
+                zipAt: stagingURL, to: tempDestination,
+                progress: { progress in
+                    guard self.currentGeneration(for: kind) == generation else { return }
+                    let now = Date()
+                    guard progress >= 1
+                        || now.timeIntervalSince(lastExtractPublish) >= 0.25
+                    else { return }
+                    lastExtractPublish = now
+                    self.setState(.extracting(progress: progress), for: kind)
+                },
+                checkpoint: { message in
+                    DiagnosticLog.shared.logPack("\(kind.displayName) \(message)")
+                })
             // 解压期间用户取消/删除：代次已变，不替换正式目录、不改状态。
             guard currentGeneration(for: kind) == generation else {
                 try? fileManager.removeItem(at: tempDestination)
