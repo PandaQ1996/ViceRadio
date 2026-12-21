@@ -126,33 +126,32 @@ enum ResourcePackKind: String, CaseIterable {
     var detailText: String {
         switch self {
         case .base:
-            return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。下载约 141 MiB，解压约 203 MB。"
+            return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。下载约 143 MiB，解压约 207 MB。"
         case .police:
-            return "警察对讲指纹与字幕，下载约 1.87 GiB，解压约 2.1 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
+            return "警察对讲指纹与字幕，下载约 1.82 GiB，解压约 2.21 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
         }
     }
 }
 
-/// 资源包下载地址配置。
+/// 资源包下载地址配置（0.1.18 起：合稿 v1.2.0，发布在我们自己的 Release）。
 ///
-/// 基础包来自上游 GitHub Releases packs-v1.0.0（2026-12-06）：
-/// 发布页 https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/tag/packs-v1.0.0
-/// base_packs.zip 为 141.1 MiB（147,961,270 B），解压约 202 MB，
-/// 含 radio/music/npc 三包（每包 fp_index.bin + subtitles.sqlite +
-/// manifest.json，不含 conversations.bin）。
-///
-/// 直链已于 2026-12-20 实测下载成功（非 404）。校验和（SHA256）
-/// 上游未公布，下载后靠 locateBasePacks 三库齐全 + 引擎打开索引校验兜底。
+/// 来源：上游翻译库 liusihang/GTAVI-LocalizationPlus-Translations v1.2.0
+/// （2026-12-16）+ Veyra-LocalizationPlus 2.2.6.1 GameSub 声纹，由 Rio 的
+/// 旧 schema 增量包合稿进 packs-v1.0.0：
+/// - base_packs.zip（150,161,943 B，解压约 207 MB）：radio 5,109 轨 /
+///   33,728 cue（+53 Snapmatic 新轨）、music 827 轨 / 32,797 cue（+29 条
+///   mission_edit 剧情歌曲时间轴）、npc 沿用旧包（35,485 轨 / 82,134 cue 不变）。
+/// - police_pack.zip（1,957,398,727 B，解压约 2.21 GB）：police 1,132,246 轨 /
+///   1,114,648 cue（+3,944 轨 / +2,455 cue，10-code 译文统一），
+///   dct/spectral 验证模板沿用旧包（新轨暂无模板）。
+/// 发布页 https://github.com/PandaQ1996/ViceRadio/releases/tag/packs-v1.2.0
 enum ResourcePackConfig {
-    /// 基础包下载已配置（警用包二期，未配置，见 isConfigured(for:)）。
     static let isConfigured = true
     static let basePackURL = URL(
-        string: "https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/base_packs.zip"
+        string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/base_packs.zip"
     )!
-    /// 警用包：上游同 tag police_pack.zip（1.87 GiB，2,011,477,971 B，
-    /// 2026-12-20 HEAD 验证直链存在）。默认关，开启开关后才可下载。
     static let policePackURL = URL(
-        string: "https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/police_pack.zip"
+        string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/police_pack.zip"
     )!
 
     static func isConfigured(for kind: ResourcePackKind) -> Bool {
@@ -162,12 +161,61 @@ enum ResourcePackConfig {
         }
     }
 
-    /// 上游公布的 zip 字节数（下载完成校验完整性用）。
+    /// 合稿 zip 字节数（下载完成校验完整性用；须与 Release 资产一致）。
     static func expectedBytes(for kind: ResourcePackKind) -> Int64 {
         switch kind {
-        case .base: return 147_961_270
-        case .police: return 2_011_477_971
+        case .base: return 150_161_943
+        case .police: return 1_957_398_727
         }
+    }
+
+    /// 旧版本下载文件字节数（packs-v1.0.0）：升级后残留的旧 partial
+    /// 不能给新包 Range 续传（旧 zip 前缀 + 新 zip 后缀 = 坏包），检测到即删重下。
+    static let legacyBytes: [ResourcePackKind: [Int64]] = [
+        .base: [147_961_270],
+        .police: [2_011_477_971],
+    ]
+
+    /// 各库内容版本指纹（manifest.json 的 tracks）：与 0.1.18 内置包一致。
+    /// 盘上旧包（v1.0.0：radio 5056 / music 798 / police 1,128,302）版本不符时
+    /// 状态显示「需更新」，点更新重新下载新包。
+    static let requiredTrackCounts: [ResourcePackKind: [(lib: String, tracks: Int)]] = [
+        .base: [("radio", 5109), ("music", 827)],
+        .police: [("police", 1_132_246)],
+    ]
+
+    /// 读取已安装库里某库 manifest.json 的 tracks（支持 base 的 <lib>/manifest.json
+    /// 与 police 平铺在包根的 manifest.json；找不到返回 nil）。
+    static func installedTrackCount(at root: URL, lib: String) -> Int? {
+        let fm = FileManager.default
+        var candidates: [URL] = [
+            root.appendingPathComponent(lib).appendingPathComponent("manifest.json"),
+            root.appendingPathComponent("manifest.json"),
+        ]
+        if let en = fm.enumerator(at: root, includingPropertiesForKeys: nil,
+                                  options: [.skipsHiddenFiles]) {
+            for case let u as URL in en where u.lastPathComponent == "manifest.json" {
+                if !candidates.contains(u) { candidates.append(u) }
+            }
+        }
+        for url in candidates {
+            guard let data = try? Data(contentsOf: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = obj["id"] as? String, id == lib,
+                  let t = (obj["tracks"] as? NSNumber)?.intValue else { continue }
+            return t
+        }
+        return nil
+    }
+
+    /// 已安装版本是否与当前内置期望一致（tracks 指纹全匹配）。
+    static func installedVersionMatches(at root: URL, kind: ResourcePackKind) -> Bool {
+        guard let reqs = requiredTrackCounts[kind] else { return true }
+        for req in reqs {
+            guard let got = installedTrackCount(at: root, lib: req.lib),
+                  got == req.tracks else { return false }
+        }
+        return true
     }
 
     static func url(for kind: ResourcePackKind) -> URL {
@@ -187,6 +235,9 @@ enum ResourcePackState: Equatable {
     case importing(progress: Double)
     case extracting(progress: Double)
     case ready
+    /// 盘上有旧版资源包（库文件齐全但 manifest.tracks 低于当前期望）：
+    /// 提示重新下载新包（v1.2.0），旧包在下载解压完成后才被替换。
+    case needsUpdate
     case failed(message: String)
 
     var isBusy: Bool {
@@ -206,6 +257,7 @@ enum ResourcePackState: Equatable {
                 : "已暂停 \(Int(progress * 100))%，可继续下载"
         case .extracting(let progress): return "解压中 \(Int(progress * 100))%"
         case .ready: return "已就绪"
+        case .needsUpdate: return "需更新到 v1.2.0"
         case .failed(let message): return "失败：\(message)"
         }
     }
@@ -482,6 +534,21 @@ final class ResourcePackManager: NSObject, ObservableObject {
         switch kind {
         case .base:
             return AppPaths.missingBaseLibraries.isEmpty
+                && ResourcePackConfig.installedVersionMatches(
+                    at: AppPaths.packDirectory(for: .base), kind: .base)
+        case .police:
+            return AppPaths.locatePacks(
+                in: AppPaths.packDirectory(for: .police))[.police] != nil
+                && ResourcePackConfig.installedVersionMatches(
+                    at: AppPaths.packDirectory(for: .police), kind: .police)
+        }
+    }
+
+    /// 盘上有完整旧版本包（库文件齐全但版本指纹不匹配）→ 需更新。
+    private func isInstalledOutdated(_ kind: ResourcePackKind) -> Bool {
+        switch kind {
+        case .base:
+            return AppPaths.missingBaseLibraries.isEmpty
         case .police:
             return AppPaths.locatePacks(
                 in: AppPaths.packDirectory(for: .police))[.police] != nil
@@ -574,6 +641,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
                     ? Double(min(partialBytes(for: kind), expected))
                         / Double(expected) : 0
                 setState(.paused(progress: progress), for: kind)
+            } else if isInstalledOutdated(kind) {
+                // 0.1.18：旧版（v1.0.0）资源包仍在盘上，但内容版本低于当前期望。
+                setState(.needsUpdate, for: kind)
             } else {
                 setState(.notDownloaded, for: kind)
             }
@@ -596,6 +666,15 @@ final class ResourcePackManager: NSObject, ObservableObject {
         bumpGeneration(for: kind)
 
         let expected = ResourcePackConfig.expectedBytes(for: kind)
+        // 0.1.18 升级：盘上旧版（v1.0.0）下载文件不能给新包 Range 续传，删除重下。
+        if let legacy = ResourcePackConfig.legacyBytes[kind],
+           partialBytes(for: kind) != expected,
+           legacy.contains(partialBytes(for: kind)) {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 检测到旧版本下载文件（\(partialBytes(for: kind)) 字节），"
+                + "与新版 \(expected) 字节不符，删除重下")
+            try? FileManager.default.removeItem(at: partialURL(for: kind))
+        }
         if partialBytes(for: kind) == expected {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 下载文件已完整，直接校验解压，不重新下载")
@@ -1110,7 +1189,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
             "\(kind.displayName) 已暂停，partial 保留 \(size)/\(expected) 字节"
             + "（约 \(Int(progress * 100))%），继续时 Range 续传")
         setState(
-            size > 0 ? .paused(progress: progress) : .notDownloaded,
+            size > 0 ? .paused(progress: progress)
+                : (isInstalledOutdated(kind) ? .needsUpdate : .notDownloaded),
             for: kind)
     }
 
@@ -1128,7 +1208,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         setConsecutiveNotReadyLaunches(0, for: kind)
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 取消下载，partial 已删除")
-        setState(.notDownloaded, for: kind)
+        setState(isInstalledOutdated(kind) ? .needsUpdate : .notDownloaded, for: kind)
     }
 
     func deletePack(_ kind: ResourcePackKind) {

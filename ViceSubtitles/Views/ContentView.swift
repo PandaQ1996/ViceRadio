@@ -273,7 +273,7 @@ struct ContentView: View {
             .ignoresSafeArea(.all)
             .navigationBarHidden(true)
             .onChange(of: resourcePackManager.basePackState) { state in
-                if state == .ready || state == .notDownloaded {
+                if state == .ready || state == .needsUpdate || state == .notDownloaded {
                     viewModel.reloadSubtitleStore()
                 }
             }

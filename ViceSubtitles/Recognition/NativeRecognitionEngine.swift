@@ -63,7 +63,7 @@ final class NativeRecognitionEngine: RecognitionEngine {
         guard missing.isEmpty else {
             let names = missing.map { "\($0.displayName)（\($0.rawValue)）" }.joined(separator: "、")
             throw RecognitionError.fingerprintDatabaseMissing(
-                "基础资源包未就绪，缺失 \(names) 库。请先在「资源包」页下载基础资源包（约 141 MiB）。"
+                "基础资源包未就绪，缺失 \(names) 库。请先在「资源包」页下载基础资源包（约 143 MiB）。"
             )
         }
 

@@ -27,7 +27,7 @@ enum ZipExtractorError: LocalizedError {
 /// 零依赖 ZIP 解压器：流式读取（FileHandle 分块）+ 系统 Compression
 /// 框架流式 inflate，不引入 ZIPFoundation 等第三方包。
 ///
-/// 警用包 police_pack.zip 为 1.87 GiB、解压约 2.1 GB，iPad mini 6
+/// 警用包 police_pack.zip 为 1.82 GiB、解压约 2.21 GB，iPad mini 6
 /// 只有 4 GB 内存，整包读入内存必然 OOM，故全程流式：
 /// 只把尾部（EOCD 扫描）与中央目录读入内存，条目数据 1 MiB 分块
 /// 读入、解压、写出，峰值内存约数 MB。
