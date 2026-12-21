@@ -89,8 +89,8 @@ struct ContentView: View {
                     if menuVisible {
                         VStack {
                             Spacer()
-                            let menuHeight = min(size.height * 0.54,
-                                                 size.width < 760 ? 368 : 214)
+                            let menuHeight = min(size.height * 0.58,
+                                                 size.width < 760 ? 424 : 262)
                             ScrollView(.vertical, showsIndicators: false) {
                                 VStack(spacing: 0) {
                                     Spacer(minLength: 0)
@@ -288,7 +288,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, size.width < 560 ? 14 : 28)
-        .padding(.bottom, menuVisible ? (size.width < 820 ? 250 : 190) : 26)
+        .padding(.bottom, menuVisible ? (size.width < 820 ? 302 : 238) : 26)
         .animation(.easeInOut(duration: 0.25), value: menuVisible)
     }
 
@@ -444,6 +444,7 @@ struct ContentView: View {
     private func secondaryMenu(size: CGSize) -> some View {
         let compact = size.width < 760
         return VStack(spacing: compact ? 12 : 14) {
+            filterRow
             if compact {
                 // 小窗堆叠：每行只放得下的内容，按钮不挤出屏幕。
                 HStack(spacing: 10) {
@@ -492,6 +493,56 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)))
         .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
+    }
+
+    /// 识别源 + 频道筛选快捷菜单（默认全部/全部频道）。
+    private var filterRow: some View {
+        HStack(spacing: 10) {
+            Menu {
+                Picker("识别源", selection: $settings.recognitionSource) {
+                    ForEach(RecognitionSource.allCases) { source in
+                        Text(source.displayName).tag(source)
+                    }
+                }
+            } label: {
+                filterChip(icon: "antenna.radiowaves.left.and.right",
+                           text: settings.recognitionSource.displayName)
+            }
+            Menu {
+                Picker("频道筛选", selection: $settings.stationFilterEN) {
+                    Text("全部频道").tag(String?.none)
+                    ForEach(StationNames.filterableStations, id: \.self) { station in
+                        Text(StationNames.chineseName(for: station)
+                             .map { "\($0)（\(station)）" } ?? station)
+                            .tag(String?.some(station))
+                    }
+                }
+            } label: {
+                filterChip(
+                    icon: "line.3.horizontal.decrease.circle",
+                    text: settings.stationFilterEN.map {
+                        StationNames.chineseName(for: $0) ?? $0
+                    } ?? "全部频道")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func filterChip(icon: String, text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(text).lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2.weight(.bold))
+                .opacity(0.7)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundColor(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Color.white.opacity(0.14))
+            .overlay(Capsule().strokeBorder(
+                Color.white.opacity(0.22), lineWidth: 1)))
     }
 
     private func startButton(compact: Bool) -> some View {

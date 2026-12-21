@@ -107,6 +107,25 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section("识别源与频道筛选") {
+                Picker("识别源", selection: $settings.recognitionSource) {
+                    ForEach(RecognitionSource.allCases) { source in
+                        Text(source.displayName).tag(source)
+                    }
+                }
+                Picker("频道筛选", selection: $settings.stationFilterEN) {
+                    Text("全部频道").tag(String?.none)
+                    ForEach(StationNames.filterableStations, id: \.self) { station in
+                        Text(StationNames.chineseName(for: station)
+                             .map { "\($0)（\(station)）" } ?? station)
+                            .tag(String?.some(station))
+                    }
+                }
+                Text("识别源选「警用无线电」时只认警用对讲（需先开启并下载警用库）；选「基础资源包」时不挂载警用库。频道筛选默认全部，选定后只显示该频道字幕，其它频道与警用对讲会被过滤。识别中切换即时生效。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("资源包") {
                 NavigationLink {
                     ResourcePackView()
@@ -190,6 +209,7 @@ struct GuideView: View {
             Section("资源包下载") {
                 guideRow("arrow.down.circle", "资源包页点「下载」即可，下载中可暂停/继续，支持断点续传；锁屏或切后台也会继续下载，建议用 Wi-Fi。")
                 guideRow("shield.lefthalf.filled", "警用对讲库默认关闭：先打开「启用警用对讲库」开关，再下载警用对讲库（约 1.87 GiB，预留约 4.5 GB 空间）。")
+                guideRow("line.3.horizontal.decrease.circle", "识别源与频道筛选：主界面功能栏或设置里可切换识别源（全部/基础资源包/警用无线电），也可只看指定频道，默认全部频道。")
             }
 
             Section("出问题时") {
