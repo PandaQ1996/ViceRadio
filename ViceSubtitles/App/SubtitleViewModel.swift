@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// 识别引擎选择：Mock 演示 / Native 真引擎（C++ 指纹引擎，需基础资源包）。
 enum EngineKind: String, CaseIterable, Identifiable {
@@ -159,6 +160,7 @@ final class SubtitleViewModel: ObservableObject {
             }
             guard granted else {
                 self.isPreparing = false
+                self.setIdleTimerDisabled(false)
                 self.diagnosticLog.log("ERROR", "麦克风权限被拒绝")
                 self.statusText = AudioCaptureError.microphonePermissionDenied.localizedDescription
                 engine.stop()
@@ -173,6 +175,9 @@ final class SubtitleViewModel: ObservableObject {
                 try engine.start()
                 self.isPreparing = false
                 self.isRecognizing = true
+                // 锁屏（0.1.16）：识别期间禁用自动锁屏（原 2 分钟自动锁屏打断外放监听），
+                // 停止/启动失败/权限被拒/准备失败时一律恢复，避免退出识别后仍常亮。
+                self.setIdleTimerDisabled(true)
                 self.diagnosticLog.log("ENGINE", "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道")
                 self.statusText = self.engineKind == .mock
                     ? "演示识别中（Mock 引擎，麦克风电平为真实输入）"
@@ -180,6 +185,7 @@ final class SubtitleViewModel: ObservableObject {
                 self.observeInputLevel()
             } catch {
                 self.isPreparing = false
+                self.setIdleTimerDisabled(false)
                 self.audioCapture.stop()
                 engine.stop()
                 self.engine = nil
@@ -197,6 +203,8 @@ final class SubtitleViewModel: ObservableObject {
         engine = nil
         isPreparing = false
         isRecognizing = false
+        setIdleTimerDisabled(false)
+        provisionalStationUntil = nil
         isSubtitleGap = false
         lastMatchAt = nil
         inputLevel = 0
@@ -234,6 +242,25 @@ final class SubtitleViewModel: ObservableObject {
 
     // MARK: - 内部
 
+    /// 识别期间禁用系统自动锁屏（主线程调用；非主线程转主线程）。
+    private func setIdleTimerDisabled(_ disabled: Bool) {
+        if Thread.isMainThread {
+            UIApplication.shared.isIdleTimerDisabled = disabled
+        } else {
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = disabled
+            }
+        }
+    }
+
+    /// 未映射歌曲的电台暂挂截止时刻（0.1.16 防闪烁）：
+    /// 切到无映射歌曲时不立刻清空电台，先沿用上一确认电台，宽限期内若
+    /// ident/DJ/映射到的歌确认就转正；到期仍无确认才清为未识别。
+    private var provisionalStationUntil: Date?
+    /// 电台暂挂宽限（秒）：覆盖 ident↔歌曲交替抖动（日志实测亚秒级交替）
+    /// 与切台后 DJ 认台前奏，同时不至于把旧台挂太久。
+    private static let unmappedSongStationGrace: TimeInterval = 6.0
+
     private var levelTimer: Timer?
     /// 电平日志节流计数：0.15s 一 tick，每 7 tick（约 1s）写一条。
     private var levelLogTick = 0
@@ -267,6 +294,21 @@ final class SubtitleViewModel: ObservableObject {
         levelTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.isRecognizing {
+                // 电台暂挂到期（0.1.16）：未映射歌曲持续超过宽限期仍无确认，
+                // 清空电台（显示「尚未识别到电台」），不把旧台名一直挂着。
+                if let until = self.provisionalStationUntil, Date() >= until {
+                    self.provisionalStationUntil = nil
+                    if self.libraryKind == .music {
+                        self.stationName = nil
+                        self.stationNameZH = nil
+                        self.stationNameEN = nil
+                        self.lastRadioStationEN = nil
+                        self.lastRadioStationZH = nil
+                        self.lastLoggedStationKey = nil
+                        self.diagnosticLog.log(
+                            "MATCH", "歌曲未映射且暂挂超时，清除电台显示")
+                    }
+                }
                 // 间歇判定：已有字幕且 >2.5s 无新匹配 → 弱化保持上一句，
                 // 不切回聆听提示；匹配恢复时 handleMatch 清除。
                 if self.currentLine != nil, let last = self.lastMatchAt,
@@ -359,7 +401,23 @@ final class SubtitleViewModel: ObservableObject {
                 let split = StationNames.splitName(english: chosen, chinese: nil)
                 displayEN = split.en
                 displayZH = split.zh
+                provisionalStationUntil = nil
             } else if isTrackChange {
+                // 未映射歌曲（0.1.16 防闪烁）：不再一换歌就清空电台——
+                // 真机日志 Radio On-U ident(5053) 与 Skylarking(519) 亚秒级
+                // 交替，清台会让台名在「皆您电台↔尚未识别」间狂跳。
+                // 改为沿用上一确认电台并起 6s 宽限：期间任何 ident/DJ/映射
+                // 命中即转正；到期仍无确认由定时器清空（宁短暂沿用不闪屏）。
+                // 若此前无任何确认电台（刚启动/切台后首曲未映射），保持 nil。
+                displayEN = lastRadioStationEN ?? stationNameEN
+                displayZH = lastRadioStationZH ?? stationNameZH
+                if displayEN != nil {
+                    provisionalStationUntil =
+                        Date().addingTimeInterval(Self.unmappedSongStationGrace)
+                } else {
+                    provisionalStationUntil = nil
+                }
+            } else if let until = provisionalStationUntil, Date() >= until {
                 displayEN = nil
                 displayZH = nil
             } else {
@@ -408,11 +466,13 @@ final class SubtitleViewModel: ObservableObject {
             policeLineHistory.removeAll()
         }
         if match.library == .music, displayEN == nil, isTrackChange {
-            // 未映射切歌清旧台：后续广告/新闻也不得复活旧台名。
+            // 未映射切歌且无上一电台可暂挂：清旧台，后续广告/新闻也不得复活旧台名。
             lastRadioStationEN = nil
             lastRadioStationZH = nil
         } else if match.library == .radio || match.library == .music,
                   let displayEN {
+            // 电台库真实命中（ident/DJ/广告沿用）即转正：取消暂挂宽限。
+            if match.library == .radio { provisionalStationUntil = nil }
             lastRadioStationEN = displayEN
             lastRadioStationZH = displayZH
         }

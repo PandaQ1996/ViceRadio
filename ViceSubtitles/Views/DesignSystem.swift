@@ -301,9 +301,12 @@ struct StationTheme {
         let palette = (library == .police
             ? stationPalettes["vice-city-police"]
             : logoAsset.flatMap { stationPalettes[$0] })
+            // 未识别电台兜底（0.1.16）：原紫调 (0.10,0.07,0.26)/(0.22,0.05,0.22)
+            // 在「尚未识别到电台」时像某台主题色残留（真机万花筒 FM 未映射时
+            // 被误读成「背景紫残留」）；改中性深海军蓝，与未识别状态一致。
             ?? (name.isEmpty
-                ? (Color(red: 0.10, green: 0.07, blue: 0.26),
-                   Color(red: 0.22, green: 0.05, blue: 0.22), false)
+                ? (Color(red: 0.055, green: 0.065, blue: 0.14),
+                   Color(red: 0.085, green: 0.055, blue: 0.17), false)
                 : palettes[Int(hash % UInt64(palettes.count))])
         return StationTheme(
             primary: palette.0,

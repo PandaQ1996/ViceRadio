@@ -367,8 +367,16 @@ struct ContentView: View {
                 // 左品牌半透明胶囊（15）：tracking 0.5、高度 44；
                 // 小窗只留波形图标（居中布局的台标/台名也隐藏）。
                 HStack(spacing: 8) {
+                    // 0.1.16 品牌胶囊美化：波形放进主题色小圆徽，顶栏与胶囊
+                    // 一起吃主题色描边（毛玻璃 + 主题色渐变描边，见 chromeCapsule）。
                     Image(systemName: "waveform")
-                        .font(.subheadline.weight(.bold))
+                        .font(.system(size: 11, weight: .heavy))
+                        .foregroundColor(accentOnBackground)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(accentOnBackground.opacity(
+                            isLightBackground ? 0.16 : 0.22)))
+                        .overlay(Circle().strokeBorder(
+                            accentOnBackground.opacity(0.55), lineWidth: 1))
                     if !compact {
                         Text("Vice Video")
                             .font(.subheadline.weight(.bold))
@@ -389,10 +397,9 @@ struct ContentView: View {
                     }
                 }
                 .foregroundColor(foreground)
-                .padding(.horizontal, compact ? 12 : 14)
+                .padding(.horizontal, compact ? 10 : 12)
                 .frame(height: 44)
-                .background(Capsule().fill(.ultraThinMaterial)
-                    .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
+                .background(chromeCapsule())
                 Spacer(minLength: 0)
                 // 异常/准备胶囊（9）：正在准备时带 ProgressView。
                 if let notice = statusNotice {
@@ -459,8 +466,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, compact ? 6 : 8)
                 .frame(height: 44)
-                .background(Capsule().fill(.ultraThinMaterial)
-                    .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
+                .background(chromeCapsule())
             }
             Spacer()
         }
@@ -475,6 +481,28 @@ struct ContentView: View {
         .opacity(chromeVisible ? 1 : 0)
         .allowsHitTesting(chromeVisible)
         .animation(.easeInOut(duration: 0.4), value: chromeVisible)
+    }
+
+    /// 顶栏毛玻璃胶囊（0.1.16 美化）：ultraThinMaterial 打底 + 主题色斜向
+    /// 薄渐变 + 主题色→前景渐变描边 + 主题色柔光，浅底用压暗主题色保对比。
+    private func chromeCapsule() -> some View {
+        let accent = accentOnBackground
+        return Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(
+                Capsule().fill(LinearGradient(
+                    colors: [accent.opacity(isLightBackground ? 0.14 : 0.20),
+                             accent.opacity(0.02)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)))
+            .overlay(
+                Capsule().strokeBorder(LinearGradient(
+                    colors: [accent.opacity(0.85),
+                             accent.opacity(0.30),
+                             foreground.opacity(0.22)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1.2))
+            .shadow(color: accent.opacity(isLightBackground ? 0.16 : 0.28),
+                    radius: 12, y: 3)
     }
 
     private func chromeButton(icon: String, active: Bool, label: String,
@@ -661,6 +689,11 @@ struct ContentView: View {
                         .layoutPriority(-1)
                 }
             }
+            // 0.1.16 居中对齐修复：上面标题 chip 带 maxWidth 弹性框 + 负优先级，
+            // HStack 会把剩余宽度都塞给它，可见内容整体偏左（真机「电台/曲名」
+            // 两个 chip 的中线比台名偏左约 20pt）。fixedSize 让 HStack 按内容
+            // 固有宽度收紧（超长标题仍在 280 上限内截断），外层再居中才对齐。
+            .fixedSize(horizontal: true, vertical: false)
             .frame(maxWidth: .infinity,
                    alignment: centered ? .center : .leading)
         }
@@ -1116,36 +1149,6 @@ private struct SubtitlePanelView: View, Equatable {
 
     var body: some View {
         VStack(alignment: alignment, spacing: compactHeight ? 14 : 24) {
-            if !focusMode, let speaker, !speaker.isEmpty {
-                // 说话人（17）：无底、细描边、图标与文字小一号并加字距，
-                // 不抢当前行视觉权重。
-                HStack(spacing: 5) {
-                    Image(systemName: "person.wave.2.fill")
-                        .font(.caption2)
-                    if let zh = SpeakerNames.chineseName(for: speaker) {
-                        Text(zh)
-                            .font(.footnote.weight(.semibold))
-                            .tracking(0.6)
-                        Text(speaker)
-                            .font(.caption2.weight(.medium))
-                            .tracking(0.6)
-                            .opacity(0.75)
-                    } else {
-                        Text(speaker)
-                            .font(.footnote.weight(.semibold))
-                            .tracking(0.6)
-                    }
-                }
-                .foregroundColor(foreground)
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .overlay(Capsule().strokeBorder(
-                    foreground.opacity(0.35), lineWidth: 0.75))
-                .opacity(isGap ? 0.55 : 1)
-                .transition(.opacity)
-            }
-
             // 前后行在小高度窗口隐藏，保当前行完整显示不裁切。
             if !focusMode, !compactHeight {
                 Group {
@@ -1162,13 +1165,22 @@ private struct SubtitlePanelView: View, Equatable {
             }
 
             if let currentLine {
-                subtitleText(for: currentLine, isCurrent: true)
-                    .opacity(isGap ? 0.5 : 1)
-                    .animation(.easeInOut(duration: 0.35), value: isGap)
-                    .id(currentLine.id)
-                    .transition(.asymmetric(
-                        insertion: .offset(y: 26).combined(with: .opacity),
-                        removal: .offset(y: -26).combined(with: .opacity)))
+                // 说话人/调度员（0.1.16）：从面板最上方挪到紧贴当前行上方
+                // （排在上一句槽之后）。原先放在首位，上一句槽为空时（警用
+                // 首句、串场空档）「调度员」胶囊会孤悬在字幕上方很远处；
+                // 现与当前行同一小组、间距 8pt，上一句存在时也贴着当前句。
+                VStack(alignment: alignment, spacing: 8) {
+                    if !focusMode, let speaker, !speaker.isEmpty {
+                        speakerPill(speaker)
+                    }
+                    subtitleText(for: currentLine, isCurrent: true)
+                }
+                .opacity(isGap ? 0.5 : 1)
+                .animation(.easeInOut(duration: 0.35), value: isGap)
+                .id(currentLine.id)
+                .transition(.asymmetric(
+                    insertion: .offset(y: 26).combined(with: .opacity),
+                    removal: .offset(y: -26).combined(with: .opacity)))
             } else {
                 VStack(alignment: alignment, spacing: 12) {
                     Image(systemName: isRecognizing ? "ear" : "radio")
@@ -1211,6 +1223,35 @@ private struct SubtitlePanelView: View, Equatable {
                    value: currentLine?.id)
         .animation(.easeInOut(duration: 0.3), value: speaker)
         .animation(.easeInOut(duration: 0.3), value: fontSize)
+    }
+
+    /// 说话人/调度员胶囊（17/0.1.16 移位）：无底、细描边、图标与文字小一号
+    /// 并加字距，不抢当前行视觉权重；紧贴当前行上方显示。
+    private func speakerPill(_ speaker: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "person.wave.2.fill")
+                .font(.caption2)
+            if let zh = SpeakerNames.chineseName(for: speaker) {
+                Text(zh)
+                    .font(.footnote.weight(.semibold))
+                    .tracking(0.6)
+                Text(speaker)
+                    .font(.caption2.weight(.medium))
+                    .tracking(0.6)
+                    .opacity(0.75)
+            } else {
+                Text(speaker)
+                    .font(.footnote.weight(.semibold))
+                    .tracking(0.6)
+            }
+        }
+        .foregroundColor(foreground)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .overlay(Capsule().strokeBorder(
+            foreground.opacity(0.35), lineWidth: 0.75))
+        .transition(.opacity)
     }
 
     /// 空态耳朵下 5 根电平波形（10）：高度随 inputLevel，

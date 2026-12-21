@@ -770,8 +770,23 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     const Timeline& fg_line = fg_tracker_.update(fg_ev, now_sec, silent, track_duration_of(fg_dur_lib, fg_dur_t));
 
     // Active display domain: Foreground (NPC/Police) takes display priority whenever LOCKED
+    //
+    // 0.1.16: a BG (radio/music) lock may only take over the display after FG
+    // drops if it still has RECENT evidence (stamp refreshed by a real discovery
+    // or a verified continuation within kBgFreshSec). A BG lock that is merely
+    // coasting on its 12s anti-dropout timer is stale: when the player turns the
+    // radio off and a police chase starts, the old music track kept coasting
+    // behind the locked police timeline and the moment police chatter paused for
+    // ~2s the UI jumped back to a station that was no longer playing. With the
+    // freshness gate a stale BG lock can never pre-empt FG; active falls back to
+    // fg_line (LOST/SEARCHING -> no match event), so the police screen simply
+    // stays up until real evidence of radio/music returns.
+    constexpr double kBgFreshSec = 3.0;
+    const bool bg_fresh = (bg_line.state == TrackerState::LOCKED) &&
+                          (now_sec - bg_line.stamp) <= kBgFreshSec;
     const bool use_fg = (fg_line.state == TrackerState::LOCKED) ||
-                        (bg_line.state != TrackerState::LOCKED && fg_line.state != TrackerState::SEARCHING);
+                        (bg_line.state != TrackerState::LOCKED && fg_line.state != TrackerState::SEARCHING) ||
+                        (bg_line.state == TrackerState::LOCKED && !bg_fresh);
     const Timeline& active = use_fg ? fg_line : bg_line;
 
     if (hit_view_idx >= 0 && hit_view_idx < static_cast<int>(raw_views_.size())) {

@@ -320,6 +320,15 @@ final class SubtitleStore {
         "one_night_all_night": ["Stockyard FM"],
         // Vice City FM（罪恶城 FM）：Curiosity Killed the Cat《Name and Number》。
         "name_and_number": ["Vice City FM"],
+        // 0.1.16 真机日志补（包内无对应 DJ 介绍片段）：
+        // Radio On-U：Horace Andy《Skylarking》（音轨 519，识别时挂未知台）；
+        "skylarking": ["Radio On-U"],
+        // Gloriana Blues Radio：Lightnin' Slim《Hoodoo Blues》；
+        "hoodoo_blues": ["Gloriana Blues Radio"],
+        // Kaleidoscope FM：George Lam 林子祥《敢爱敢做》（Gan Ai Gan Zuo），
+        // 包内歌名为中文「敢爱敢做 — GEORGE LAM」，两种 slug 都收。
+        "敢爱敢做": ["Kaleidoscope FM"],
+        "gan_ai_gan_zuo": ["Kaleidoscope FM"],
     ]
 
     /// 后台预热歌曲→电台映射：首次构建要扫 radio speech 3417 行，
