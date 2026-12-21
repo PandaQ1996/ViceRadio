@@ -181,7 +181,7 @@ enum ResourcePackConfig {
 enum ResourcePackState: Equatable {
     case notDownloaded
     case downloading(progress: Double)
-    /// 已暂停，可断点续传（系统 resumeData 保存在本机，杀进程不丢）。
+    /// 已暂停，partial 已下字节在盘上，继续时 Range 续传。
     case paused(progress: Double)
     /// 从文件导入：流式复制中（2026-12-21 恢复外部导入）。
     case importing(progress: Double)
@@ -212,8 +212,8 @@ enum ResourcePackState: Equatable {
 /// 资源包管理：首次启动下载 base_packs.zip -> 解压 -> 就绪；
 /// 警用库为可选开关（二期，默认关），开启后才允许下载。
 ///
-/// 下载用后台 URLSessionDownloadTask 整包单任务
-/// （暂停/断点用系统 resumeData，618 时清掉重下，见内注释）；
+/// 下载用 data task 数据流直写 partial 文件，Range 续传，
+/// 618 只换新链不清 partial（见 session 注释）；
 /// 解压用 ZipExtractor（系统 Compression 框架，零第三方依赖）。
 /// 下载实时信息（速度/剩余时间/字节数），资源包页展示。
 struct DownloadProgress: Equatable {
@@ -245,37 +245,40 @@ final class ResourcePackManager: NSObject, ObservableObject {
     /// urlSessionDidFinishEvents 里调用，告诉系统事件处理完毕）。
     var backgroundCompletionHandler: (() -> Void)?
 
-    /// 整包单任务下载（早期方案，2026-12-21 回退）：
+    /// 数据流直写下载（2026-12-21 改版）：
     ///
-    /// 一个包一个后台 downloadTask，暂停/断网用系统 resumeData
-    /// 续传，锁屏/切后台/杀进程由系统继续下。分段 Range 方案
-    /// 真机出现下到 60 多 MB 归零循环，已放弃，不再使用。
+    /// 不用系统 downloadTask 临时文件：真机实证保存临时文件
+    /// 报 513，且 stale resumeData 指向已被系统删除的临时文件，
+    /// 保存失败整包白下浪费流量。改用 data task 边收边 append
+    /// 写 App 容器 partial 文件（partialURL），已下字节永远在盘上：
+    /// 暂停/断网/失败都保留 partial，续传用 Range 从 partial
+    /// 当前大小继续，每次续传都向 github.com 原链发新请求拿
+    /// 新签名跳转；618 只换新链从 partial 续传，绝不清 partial
+    /// 整包重下。完成校验大小后进解压（finalizeCompletedPartial）。
     ///
-    /// 只保留 618 处理：GitHub Release 直链 302 到带 JWT 签名的
-    /// 临时链接，签名过期返回 HTTP 618（jwt:expired）。收到
-    /// 618/401/403/410 时清掉失效的 resumeData，自动向原始
-    /// github.com 直链全新重下（有限次），进度如实从 0 显示；
-    /// 其它失败保留 resumeData，点重试从断点续传。
-    static let backgroundSessionIdentifier = "com.pandaq.vicesubtitles.resourcepacks"
+    /// 代价：data task 不能用后台 session（系统只允许 download
+    /// task 后台运行），锁屏/切后台下载会暂停，回到前台点继续
+    /// 从 partial 续传，不丢已下字节。
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.background(
-            withIdentifier: Self.backgroundSessionIdentifier)
-        // 非 discretionary：不让系统为了省电把大文件下载无限期推迟。
-        config.isDiscretionary = false
-        // 下载完成/失败时系统在后台唤醒 App 交付事件。
-        config.sessionSendsLaunchEvents = true
-        // 网络抖动/代理断开时等待恢复而不是直接失败；
-        // 大文件走系统流式写盘（downloadTask 本身不占内存）。
+        let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 120
         config.timeoutIntervalForResource = 24 * 3600
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 
-    /// 618 全新重下上限（手动点下载/重试时清零计数）。
+    /// 618 换新链续传上限（手动点下载/重试时清零计数）。
     private static let maxSignatureRetries = 3
 
-    private var activeTasks: [ResourcePackKind: URLSessionDownloadTask] = [:]
+    private var activeTasks: [ResourcePackKind: URLSessionDataTask] = [:]
+    /// partial 文件 append 写句柄（delegate 队列写、主线程暂停时关，锁保护）。
+    private var partialHandles: [ResourcePackKind: FileHandle] = [:]
+    private let handleLock = NSLock()
+    /// 本次任务已落盘总字节（含续传前 partial 大小）。
+    private var receivedBytes: [ResourcePackKind: Int64] = [:]
+    /// 618/416 后已安排换新链续传，didComplete 的 cancelled 忽略。
+    private var pendingResumeRetry: Set<ResourcePackKind> = []
     /// 正在文件导入的包（主线程登记防连点，后台完成时移除）。
     private var importingKinds: Set<ResourcePackKind> = []
     private var consecutiveFailures: [ResourcePackKind: Int] = [:]
@@ -360,44 +363,13 @@ final class ResourcePackManager: NSObject, ObservableObject {
         policePackEnabled = UserDefaults.standard.bool(forKey: Self.policeEnabledKey)
         super.init()
         refreshStatesFromDisk()
-        // 立即创建后台 session 并重连锁屏/杀进程期间未完成的任务，
-        // 恢复进度显示；完成事件也会经 delegate 交付。
-        reconnectBackgroundTasks()
+        // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
+        // 2026-12-21 真机实证），清掉，续传只认 partial 文件大小。
+        for kind in ResourcePackKind.allCases {
+            clearResumeData(for: kind, reason: "改数据流直写，旧断点作废")
+        }
         // 上次下载已完成但解压中途被杀：partial 已完整则续解压。
         resumePendingExtraction()
-    }
-
-    private func reconnectBackgroundTasks() {
-        session.getAllTasks { [weak self] tasks in
-            guard let self else { return }
-            for case let task as URLSessionDownloadTask in tasks
-            where task.state == .running || task.state == .suspended {
-                guard let kind = self.kind(for: task) else { continue }
-                // 上一版分段 Range 任务（taskDescription 四段）直接取消，
-                // 避免更新后继续 60 多 MB 归零循环；用户点下载整包重下。
-                if (task.taskDescription ?? "").split(separator: "|").count > 2 {
-                    task.cancel()
-                    DiagnosticLog.shared.logPack(
-                        "\(kind.displayName) 已取消上一版分段下载任务，"
-                        + "请点下载重新整包下载")
-                    continue
-                }
-                task.taskDescription =
-                    "\(kind.rawValue)|\(self.currentGeneration(for: kind))"
-                self.activeTasks[kind] = task
-                let expected = ResourcePackConfig.expectedBytes(for: kind)
-                let received = min(max(task.countOfBytesReceived, 0), expected)
-                self.initialBytes[kind] = received
-                let progress = expected > 0
-                    ? Double(received) / Double(expected) : 0
-                self.lastFraction[kind] = progress
-                DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 重连后台下载任务"
-                    + "（约 \(Int(progress * 100))%）")
-                self.setState(.downloading(progress: progress), for: kind)
-                if task.state == .suspended { task.resume() }
-            }
-        }
     }
 
     private func resumePendingExtraction() {
@@ -445,17 +417,20 @@ final class ResourcePackManager: NSObject, ObservableObject {
                         == ResourcePackConfig.expectedBytes(for: kind) {
                 // 完整文件在盘但还没解压：点继续直接进解压。
                 setState(.paused(progress: 1), for: kind)
-            } else if loadResumeData(for: kind) != nil {
-                setState(.paused(
-                    progress: savedResumeProgress(for: kind)), for: kind)
+            } else if partialBytes(for: kind) > 0 {
+                let expected = ResourcePackConfig.expectedBytes(for: kind)
+                let progress = expected > 0
+                    ? Double(min(partialBytes(for: kind), expected))
+                        / Double(expected) : 0
+                setState(.paused(progress: progress), for: kind)
             } else {
                 setState(.notDownloaded, for: kind)
             }
         }
     }
 
-    /// 手动下载/继续下载：有 resumeData 就续传，没有就整包新下。
-    /// 若续传链接已过期（618），失败处理会自动清断点全新重下。
+    /// 手动下载/继续下载：partial 有多少字节就 Range 续传多少，
+    /// 没有 partial 才从 0 下。618 自动换新链续传，不清 partial。
     func download(_ kind: ResourcePackKind) {
         guard !state(for: kind).isBusy else { return }
         if kind == .police, !policePackEnabled {
@@ -477,9 +452,14 @@ final class ResourcePackManager: NSObject, ObservableObject {
             return
         }
         // 空间预检：剩余下载字节 + 解压后文件同时在盘。
-        let resumed = loadResumeData(for: kind) != nil
-            ? savedResumeProgress(for: kind) : 0
-        let remaining = Int64(Double(expected) * (1 - min(max(resumed, 0), 1)))
+        // 已下字节以 partial 文件大小为准（续传不清零）。
+        if partialBytes(for: kind) > expected {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) partial 大小异常"
+                + "（\(partialBytes(for: kind))/\(expected)），删除重下")
+            try? FileManager.default.removeItem(at: partialURL(for: kind))
+        }
+        let remaining = expected - min(partialBytes(for: kind), expected)
         let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
         let requiredBytes = remaining + extractedEstimate + 100_000_000
         if let available = try? AppPaths.documentsDirectory.resourceValues(
@@ -494,11 +474,10 @@ final class ResourcePackManager: NSObject, ObservableObject {
             )), for: kind)
             return
         }
-        startDownload(kind, useResume: true)
+        startDownload(kind)
     }
 
-    /// 失败后点「重试」：618 时断点已自动清除，会全新重下；
-    /// 其它失败保留的断点则从断点续传。
+    /// 失败后点「重试」：从 partial 已下字节 Range 续传。
     func retryDownload(_ kind: ResourcePackKind) {
         DiagnosticLog.shared.logPack("\(kind.displayName) 用户点重试")
         download(kind)
@@ -549,7 +528,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
     }
 
     /// 取消导入：代次递增让复制循环退出并清理半成品；
-    /// 不动下载断点（resumeData 保留）。
+    /// 不动下载 partial。
     func cancelImport(_ kind: ResourcePackKind) {
         guard importingKinds.contains(kind) else { return }
         bumpGeneration(for: kind)
@@ -748,85 +727,117 @@ final class ResourcePackManager: NSObject, ObservableObject {
         setState(.importing(progress: 1), for: kind)
     }
 
-    /// 发起整包下载任务：useResume 且有 resumeData 时续传，
-    /// 否则向原始 GitHub 直链全新下载（进度如实从 0）。
-    private func startDownload(_ kind: ResourcePackKind, useResume: Bool) {
+    /// 发起数据流下载：打开 partial append 句柄，
+    /// Range 从 partial 当前大小续传（0 则整包），
+    /// 每次都向 github.com 原链请求新签名跳转。
+    private func startDownload(_ kind: ResourcePackKind) {
         guard activeTasks[kind] == nil else { return }
         let expected = ResourcePackConfig.expectedBytes(for: kind)
-        let task: URLSessionDownloadTask
-        var initial: Int64 = 0
-        if useResume, let resumeData = loadResumeData(for: kind) {
-            task = session.downloadTask(withResumeData: resumeData)
-            initial = Int64(savedResumeProgress(for: kind) * Double(expected))
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 从断点续传（约 "
-                + "\(Int(savedResumeProgress(for: kind) * 100))%）")
-        } else {
-            var request = URLRequest(
-                url: ResourcePackConfig.url(for: kind),
-                cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-                timeoutInterval: 120)
-            request.setValue("ViceRadio/0.1.5", forHTTPHeaderField: "User-Agent")
-            task = session.downloadTask(with: request)
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 开始整包下载 "
-                + ResourcePackConfig.url(for: kind).absoluteString)
+        ensureResourcePacksDirectory(kind: kind)
+        let partial = partialURL(for: kind)
+        if !FileManager.default.fileExists(atPath: partial.path) {
+            FileManager.default.createFile(
+                atPath: partial.path, contents: nil,
+                attributes: [.protectionKey: FileProtectionType.none])
         }
+        let existing = partialBytes(for: kind)
+        guard existing < expected else {
+            finalizeCompletedPartial(kind: kind, source: "下载")
+            return
+        }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forWritingTo: partial)
+            try handle.seekToEnd()
+        } catch {
+            handleDownloadFailure(
+                kind: kind,
+                reason: "无法打开下载文件写入：\(error.localizedDescription)")
+            return
+        }
+        handleLock.lock()
+        partialHandles[kind] = handle
+        handleLock.unlock()
+        receivedBytes[kind] = existing
+
+        var request = URLRequest(
+            url: ResourcePackConfig.url(for: kind),
+            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+            timeoutInterval: 120)
+        request.setValue("ViceRadio/0.1.5", forHTTPHeaderField: "User-Agent")
+        if existing > 0 {
+            request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
+        }
+        let task = session.dataTask(with: request)
         task.taskDescription =
             "\(kind.rawValue)|\(currentGeneration(for: kind))"
         activeTasks[kind] = task
-        initialBytes[kind] = initial
+        initialBytes[kind] = existing
         loggedHTTPError[kind] = false
-        let progress = expected > 0 ? Double(initial) / Double(expected) : 0
+        let progress = expected > 0 ? Double(existing) / Double(expected) : 0
         lastFraction[kind] = progress
         if let sample = speedSamples[kind] {
-            speedSamples[kind] = (Date(), initial, sample.ema)
+            speedSamples[kind] = (Date(), existing, sample.ema)
         }
         let info = DownloadProgress(
-            fraction: progress, bytesWritten: initial, totalBytes: expected,
+            fraction: progress, bytesWritten: existing, totalBytes: expected,
             bytesPerSecond: speedSamples[kind]?.ema ?? 0)
         DispatchQueue.main.async { [weak self] in
             self?.downloadInfo[kind] = info
         }
+        DiagnosticLog.shared.logPack(
+            existing > 0
+                ? "\(kind.displayName) Range 续传：从 \(existing)/\(expected) 字节继续"
+                : "\(kind.displayName) 开始数据流下载 "
+                    + ResourcePackConfig.url(for: kind).absoluteString)
         setState(.downloading(progress: progress), for: kind)
         task.resume()
     }
 
-    /// 暂停：生成 resumeData 保存断点，继续时续传。
+    /// 关 partial 写句柄（暂停/取消/完成/失败统一走这里）。
+    private func closePartialHandle(for kind: ResourcePackKind) {
+        handleLock.lock()
+        let handle = partialHandles.removeValue(forKey: kind)
+        handleLock.unlock()
+        if let handle {
+            try? handle.synchronize()
+            try? handle.close()
+        }
+    }
+
+    /// 暂停：取消任务，partial 已下字节保留，继续时 Range 续传。
     func pauseDownload(_ kind: ResourcePackKind) {
         guard case .downloading = state(for: kind),
               let task = activeTasks[kind] else { return }
         bumpGeneration(for: kind)
         activeTasks[kind] = nil
-        let progress = lastFraction[kind] ?? 0
-        task.cancel(byProducingResumeData: { [weak self] data in
-            guard let self else { return }
-            if let data {
-                self.saveResumeData(data, progress: progress, for: kind)
-                DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 已暂停，断点已保存"
-                    + "（约 \(Int(progress * 100))%），继续时续传")
-            } else {
-                DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 已暂停，系统未生成断点，继续时将重新下载")
-            }
-            self.setState(
-                progress > 0 ? .paused(progress: progress) : .notDownloaded,
-                for: kind)
-        })
+        task.cancel()
+        closePartialHandle(for: kind)
+        let expected = ResourcePackConfig.expectedBytes(for: kind)
+        let size = partialBytes(for: kind)
+        let progress = expected > 0
+            ? Double(min(size, expected)) / Double(expected) : 0
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 已暂停，partial 保留 \(size)/\(expected) 字节"
+            + "（约 \(Int(progress * 100))%），继续时 Range 续传")
+        setState(
+            size > 0 ? .paused(progress: progress) : .notDownloaded,
+            for: kind)
     }
 
     func cancelDownload(_ kind: ResourcePackKind) {
         bumpGeneration(for: kind)
         activeTasks[kind]?.cancel()
         activeTasks[kind] = nil
+        closePartialHandle(for: kind)
         consecutiveFailures[kind] = 0
         clearResumeData(for: kind, reason: "取消下载")
         try? FileManager.default.removeItem(at: partialURL(for: kind))
         DispatchQueue.main.async { [weak self] in
             self?.downloadInfo[kind] = nil
         }
-        DiagnosticLog.shared.logPack("\(kind.displayName) 取消下载，断点已清除")
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 取消下载，partial 已删除")
         setState(.notDownloaded, for: kind)
     }
 
@@ -877,65 +888,55 @@ final class ResourcePackManager: NSObject, ObservableObject {
         }
     }
 
-    /// 618/签名过期：清掉失效 resumeData，自动向原始直链
-    /// 全新重下（有限次），进度如实从 0 显示，不假装续传。
+    /// 618/签名过期：只换新链，partial 已下字节保留，
+    /// 向 github.com 原链重新请求拿新签名，Range 续传。
+    /// 绝不清 partial 整包重下（浪费流量，PandaQ 明确反对）。
     private func handleSignatureExpired(kind: ResourcePackKind, status: Int) {
         activeTasks[kind] = nil
-        clearResumeData(for: kind, reason: "HTTP \(status) 签名失效")
+        closePartialHandle(for: kind)
         let failures = (consecutiveFailures[kind] ?? 0) + 1
         consecutiveFailures[kind] = failures
         let reason = httpFailureReason(status: status)
+        let size = partialBytes(for: kind)
         guard failures <= Self.maxSignatureRetries else {
             DiagnosticLog.shared.logPack(
-                "\(kind.displayName) \(reason)；已自动全新重下 "
-                + "\(Self.maxSignatureRetries) 次仍失败")
+                "\(kind.displayName) \(reason)；已换新链续传 "
+                + "\(Self.maxSignatureRetries) 次仍失败，partial 保留 \(size) 字节")
             setState(.failed(message:
-                "\(reason)。已自动清除失效断点全新重下 "
+                "\(reason)。已自动换新链续传 "
                 + "\(Self.maxSignatureRetries) 次仍失败，"
-                + "请检查网络或代理后点重试。"), for: kind)
+                + "已下部分已保留，请检查网络或代理后点重试续传。"), for: kind)
             return
         }
         let delay = pow(2.0, Double(failures))
         let generation = currentGeneration(for: kind)
-        let expected = ResourcePackConfig.expectedBytes(for: kind)
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) \(reason)；失效断点已清除，"
-            + "\(Int(delay)) 秒后向原始直链全新重下"
-            + "（第 \(failures)/\(Self.maxSignatureRetries) 次），进度从 0 重新计算")
-        lastFraction[kind] = 0
-        initialBytes[kind] = 0
-        speedSamples[kind] = nil
-        let info = DownloadProgress(
-            fraction: 0, bytesWritten: 0, totalBytes: expected,
-            bytesPerSecond: 0)
-        DispatchQueue.main.async { [weak self] in
-            self?.downloadInfo[kind] = info
-        }
-        setState(.downloading(progress: 0), for: kind)
+            "\(kind.displayName) \(reason)；partial 保留 \(size) 字节，"
+            + "\(Int(delay)) 秒后换新链 Range 续传"
+            + "（第 \(failures)/\(Self.maxSignatureRetries) 次）")
+        pendingResumeRetry.insert(kind)
         DispatchQueue.global(qos: .userInitiated).asyncAfter(
             deadline: .now() + delay
         ) { [weak self] in
             guard let self,
                   self.currentGeneration(for: kind) == generation,
-                  self.activeTasks[kind] == nil,
-                  case .downloading = self.state(for: kind)
+                  self.activeTasks[kind] == nil
             else { return }
-            self.startDownload(kind, useResume: false)
+            self.pendingResumeRetry.remove(kind)
+            self.startDownload(kind)
         }
     }
 
-    /// 其它失败：有系统 resumeData 就保存断点，点重试续传。
+    /// 其它失败：partial 已下字节保留，点重试 Range 续传。
     private func handleDownloadFailure(
-        kind: ResourcePackKind, reason: String, resumeData: Data? = nil
+        kind: ResourcePackKind, reason: String
     ) {
         activeTasks[kind] = nil
-        var retained = "点重试会重新下载。"
-        if let resumeData {
-            saveResumeData(
-                resumeData, progress: lastFraction[kind] ?? 0, for: kind)
-            retained = "断点已保留，点重试会从断点续传"
-                + "（若链接已过期会自动清除并全新重下）。"
-        }
+        closePartialHandle(for: kind)
+        let size = partialBytes(for: kind)
+        let retained = size > 0
+            ? "已下 \(size) 字节已保留，点重试从断点续传，不会整包重下。"
+            : "点重试会重新下载。"
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 下载失败：\(reason)；\(retained)")
         setState(.failed(message: "\(reason)。请检查网络或代理后重试。\(retained)"),
@@ -1343,34 +1344,114 @@ final class ResourcePackManager: NSObject, ObservableObject {
     }
 }
 
-// MARK: - URLSessionDownloadDelegate
+// MARK: - URLSessionDataDelegate（数据流直写 partial）
 
-extension ResourcePackManager: URLSessionDownloadDelegate {
+extension ResourcePackManager: URLSessionDataDelegate {
     func urlSession(
         _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let kind = kind(for: downloadTask),
-              isCurrent(downloadTask, kind: kind)
-        else { return }
+        guard let kind = kind(for: dataTask),
+              isCurrent(dataTask, kind: kind)
+        else {
+            completionHandler(.cancel)
+            return
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
         let expected = ResourcePackConfig.expectedBytes(for: kind)
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
-        // HTTP 错误页也会写数据：不刷进度，等完成回调统一处理。
-        if let status, !(200...299).contains(status) {
-            if loggedHTTPError[kind] != true {
-                loggedHTTPError[kind] = true
+        let existing = receivedBytes[kind] ?? partialBytes(for: kind)
+
+        if Self.signatureExpiredStatuses.contains(status) {
+            // 618：取消本次，换新链 Range 续传，partial 不清。
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 收到 HTTP \(status)，换新链续传"
+                + "（partial 保留 \(existing) 字节）")
+            completionHandler(.cancel)
+            handleSignatureExpired(kind: kind, status: status)
+            return
+        }
+        if status == 416 {
+            // Range 不可满足：partial 已完整则直接解压，
+            // 否则 partial 与服务器不一致，删掉从 0 下（日志明记）。
+            completionHandler(.cancel)
+            activeTasks[kind] = nil
+            closePartialHandle(for: kind)
+            if existing >= expected {
                 DiagnosticLog.shared.logPack(
-                    "\(kind.displayName) 收到 HTTP \(status)，等待完成回调处理")
+                    "\(kind.displayName) HTTP 416 且 partial 已完整，直接校验解压")
+                finalizeCompletedPartial(kind: kind, source: "下载")
+            } else {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) HTTP 416，partial \(existing)/\(expected) "
+                    + "与服务器不一致，删除 partial 从 0 重下")
+                try? FileManager.default.removeItem(at: partialURL(for: kind))
+                handleDownloadFailure(
+                    kind: kind, reason: "断点与服务器不一致（HTTP 416）")
             }
             return
         }
-        // 进度只增不减（续传任务 totalBytesWritten 口径差异时
-        // 用任务起始字节兜底），全新重下时 initialBytes 已清零。
-        let written = min(
-            max(totalBytesWritten, initialBytes[kind] ?? 0), expected)
+        guard status == 200 || status == 206 else {
+            completionHandler(.cancel)
+            handleDownloadFailure(
+                kind: kind, reason: httpFailureReason(status: status))
+            return
+        }
+        if existing > 0, status == 200 {
+            // 服务器忽略 Range 返回整包：只能截断 partial 从头写，
+            // 否则文件拼接损坏。日志明记（正常 GitHub/S3 支持 Range）。
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 服务器忽略 Range 返回 200，"
+                + "截断 partial \(existing) 字节从头写")
+            handleLock.lock()
+            if let handle = partialHandles[kind] {
+                try? handle.truncate(atOffset: 0)
+                try? handle.seek(toOffset: 0)
+            }
+            handleLock.unlock()
+            receivedBytes[kind] = 0
+            initialBytes[kind] = 0
+            lastFraction[kind] = 0
+        }
+        if status == 206, let http = response as? HTTPURLResponse,
+           let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) Range 续传确认：\(contentRange)")
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        guard let kind = kind(for: dataTask),
+              isCurrent(dataTask, kind: kind)
+        else { return }
+        handleLock.lock()
+        let handle = partialHandles[kind]
+        var writeError: Error?
+        if let handle {
+            do { try handle.write(contentsOf: data) }
+            catch { writeError = error }
+        }
+        handleLock.unlock()
+        guard handle != nil else { return }
+        if let writeError {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) partial 写入失败："
+                + writeError.localizedDescription)
+            dataTask.cancel()
+            handleDownloadFailure(
+                kind: kind,
+                reason: "写入下载文件失败：\(writeError.localizedDescription)")
+            return
+        }
+        let expected = ResourcePackConfig.expectedBytes(for: kind)
+        let written = min((receivedBytes[kind] ?? 0) + Int64(data.count), expected)
+        receivedBytes[kind] = written
         let now = Date()
         if let last = lastProgressPublish[kind],
            now.timeIntervalSince(last) < 0.25,
@@ -1398,70 +1479,7 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
         setState(.downloading(progress: progress), for: kind)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        guard let kind = kind(for: downloadTask),
-              isCurrent(downloadTask, kind: kind)
-        else { return }
-        let expected = ResourcePackConfig.expectedBytes(for: kind)
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
-        // 注意：临时文件用 resourceValues(.fileSizeKey) 真机读出 0
-        // （2026-12-21 诊断日志实证），必须用 attributesOfItem。
-        let tempSize = ((try? FileManager.default.attributesOfItem(
-            atPath: location.path))?[.size] as? NSNumber)?.int64Value
-            ?? downloadTask.countOfBytesReceived
-
-        if Self.signatureExpiredStatuses.contains(status) {
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 下载失败：HTTP \(status)，"
-                + "错误页 \(tempSize) 字节已丢弃")
-            handleSignatureExpired(kind: kind, status: status)
-            return
-        }
-        guard (200...299).contains(status) else {
-            clearResumeData(for: kind, reason: "HTTP \(status)")
-            handleDownloadFailure(
-                kind: kind, reason: httpFailureReason(status: status))
-            return
-        }
-        guard tempSize == expected else {
-            clearResumeData(for: kind, reason: "下载文件不完整")
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 下载文件不完整：\(tempSize)/\(expected) 字节")
-            handleDownloadFailure(
-                kind: kind,
-                reason: "下载文件不完整（\(tempSize)/\(expected) 字节）")
-            return
-        }
-        do {
-            // 同步落盘（move，失败分块 copy 兜底），
-            // 回调返回后系统会删临时文件，不能异步。
-            let stagingURL = try moveDownloadedFile(from: location, kind: kind)
-            activeTasks[kind] = nil
-            clearResumeData(for: kind, reason: "下载完成")
-            consecutiveFailures[kind] = 0
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 整包下载完成 \(tempSize) 字节，"
-                + "已保存到 \(stagingURL.path)")
-            finalizeCompletedPartial(
-                kind: kind, source: "下载", stagingURL: stagingURL)
-        } catch {
-            let nsError = error as NSError
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 保存下载文件失败"
-                + "（\(nsError.domain) \(nsError.code)）："
-                + error.localizedDescription)
-            handleDownloadFailure(
-                kind: kind,
-                reason: "保存下载文件失败：\(error.localizedDescription)")
-        }
-    }
-
-    /// 后台事件全部交付完：调用系统给的 completion handler，
-    /// 否则系统会认为 App 处理超时，后续后台唤醒被降权。
+    /// 后台事件回调保留（旧版后台 session 兼容，AppDelegate 转交）。
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         DispatchQueue.main.async { [weak self] in
             self?.backgroundCompletionHandler?()
@@ -1470,39 +1488,57 @@ extension ResourcePackManager: URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error, let kind = kind(for: task),
+        guard let kind = kind(for: task),
               isCurrent(task, kind: kind)
         else { return }
-        let nsError = error as NSError
-        if nsError.code == NSURLErrorCancelled {
-            // 暂停/取消主动取消的任务，状态已由 pause/cancel 设置。
+        if let error {
+            let nsError = error as NSError
+            if nsError.code == NSURLErrorCancelled {
+                // 暂停/取消/618 换链主动取消，状态已由对应逻辑设置。
+                return
+            }
+            let reason: String
+            switch nsError.code {
+            case NSURLErrorTimedOut:
+                reason = "下载超时（网络太慢或代理无响应）"
+            case NSURLErrorNotConnectedToInternet:
+                reason = "当前没有网络连接"
+            case NSURLErrorNetworkConnectionLost:
+                reason = "网络连接中断"
+            case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost,
+                 NSURLErrorDNSLookupFailed:
+                reason = "无法连接下载服务器（请检查网络或代理）"
+            case NSURLErrorSecureConnectionFailed,
+                 NSURLErrorServerCertificateUntrusted,
+                 NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateNotYetValid,
+                 NSURLErrorServerCertificateHasUnknownRoot:
+                reason = "安全连接失败（请检查代理或系统时间）"
+            default:
+                reason = "下载中断：\(error.localizedDescription)（代码 \(nsError.code)）"
+            }
+            handleDownloadFailure(kind: kind, reason: reason)
             return
         }
-        let resumeData = nsError.userInfo[
-            NSURLSessionDownloadTaskResumeData] as? Data
-        let reason: String
-        switch nsError.code {
-        case NSURLErrorTimedOut:
-            reason = "下载超时（网络太慢或代理无响应）"
-        case NSURLErrorNotConnectedToInternet:
-            reason = "当前没有网络连接"
-        case NSURLErrorNetworkConnectionLost:
-            reason = "网络连接中断"
-        case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost,
-             NSURLErrorDNSLookupFailed:
-            reason = "无法连接下载服务器（请检查网络或代理）"
-        case NSURLErrorSecureConnectionFailed,
-             NSURLErrorServerCertificateUntrusted,
-             NSURLErrorServerCertificateHasBadDate,
-             NSURLErrorServerCertificateNotYetValid,
-             NSURLErrorServerCertificateHasUnknownRoot:
-            reason = "安全连接失败（请检查代理或系统时间）"
-        default:
-            reason = "下载中断：\(error.localizedDescription)（代码 \(nsError.code)）"
+        // 无错误完成：校验 partial 大小，完整才解压；
+        // 不完整保留 partial，点重试 Range 续传。
+        activeTasks[kind] = nil
+        closePartialHandle(for: kind)
+        let expected = ResourcePackConfig.expectedBytes(for: kind)
+        let size = partialBytes(for: kind)
+        guard size == expected else {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 下载结束但不完整：\(size)/\(expected) 字节，"
+                + "partial 保留可续传")
+            handleDownloadFailure(
+                kind: kind,
+                reason: "下载不完整（\(size)/\(expected) 字节）")
+            return
         }
+        consecutiveFailures[kind] = 0
+        clearResumeData(for: kind, reason: "下载完成")
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 下载失败：\(reason)（code \(nsError.code)），"
-            + (resumeData != nil ? "系统断点已保留" : "无可用断点"))
-        handleDownloadFailure(kind: kind, reason: reason, resumeData: resumeData)
+            "\(kind.displayName) 数据流下载完成 \(size) 字节，开始校验解压")
+        finalizeCompletedPartial(kind: kind, source: "下载")
     }
 }
