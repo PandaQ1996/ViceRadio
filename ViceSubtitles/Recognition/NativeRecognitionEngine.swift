@@ -130,9 +130,14 @@ final class NativeRecognitionEngine: RecognitionEngine {
         }
 
         // 警用对讲（二期）：开关开启且包已下载才 attach；失败降级不影响基础识别。
+        // 识别源选「基础资源包」时不挂载警用库（省内存/算力）；
+        // 选「警用无线电」但未开启/未下载时明确警告。
         activeLibraryOrder = Self.libraryOrder
-        let policeEnabled = UserDefaults.standard.bool(
-            forKey: "resourcePacks.policeEnabled")
+        let recognitionSource = RecognitionSource(
+            rawValue: UserDefaults.standard.string(
+                forKey: "settings.recognitionSource") ?? "") ?? .all
+        let policeEnabled = recognitionSource != .base
+            && UserDefaults.standard.bool(forKey: "resourcePacks.policeEnabled")
         if policeEnabled,
            let policeFiles = AppPaths.locatePacks(
                in: AppPaths.packDirectory(for: .police))[.police] {
@@ -152,6 +157,8 @@ final class NativeRecognitionEngine: RecognitionEngine {
             } catch {
                 lastWarning = "警用包挂载失败（已降级为无警用识别）：\(error.localizedDescription)"
             }
+        } else if recognitionSource == .police {
+            lastWarning = "识别源为警用无线电，但警用库未开启或资源包未下载，请在「资源包」页开启并下载警用对讲库。"
         } else if policeEnabled {
             lastWarning = "警用库已开启但资源包未下载，请在「资源包」页下载警用对讲库。"
         }
