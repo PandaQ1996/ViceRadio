@@ -1,13 +1,11 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
 /// 2026-12-21 恢复外部文件导入：已下载的 zip 可直接选文件导入。
 struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
-    /// 文件导入选择器：记录正在为哪个包选文件。
-    @State private var importKind: ResourcePackKind = .police
-    @State private var showImporter = false
 
     var body: some View {
         Form {
@@ -68,27 +66,13 @@ struct ResourcePackView: View {
         .onAppear {
             resourcePackManager.refreshStatesFromDisk()
         }
-        // .data 兜底：部分下载器存的 zip 类型不标准，只认 .zip
-        // 会在选择器里灰掉选不了；大小 + zip 校验会拦错文件。
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: [.zip, .data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    resourcePackManager.importPack(importKind, from: url)
-                }
-            case .failure(let error):
-                resourcePackManager.importPickerFailed(importKind, error: error)
-            }
-        }
     }
 
+    /// 选文件导入：由 UIKit 真正模态弹出选择器（见文件末尾 ZipImportPicker）。
     private func startImport(kind: ResourcePackKind) {
-        importKind = kind
-        showImporter = true
+        ZipImportPicker.present(kind: kind) { url in
+            resourcePackManager.importPack(kind, from: url)
+        }
     }
 
     @ViewBuilder
@@ -273,6 +257,112 @@ struct ResourcePackView: View {
         if total < 60 { return "\(total) 秒" }
         if total < 3600 { return "\(total / 60) 分 \(total % 60) 秒" }
         return "\(total / 3600) 小时 \(total % 3600 / 60) 分"
+    }
+}
+
+/// 资源包 zip 文件选择器：由 UIKit 真正模态 present 弹出。
+///
+/// 此前两版分别用 SwiftUI `.fileImporter`、以及把
+/// `UIDocumentPickerViewController` 当 `UIViewControllerRepresentable`
+/// 塞进 `.sheet(item:)`。两者都是被 SwiftUI 当作子控制器嵌入，
+/// 真机（iPadOS 16.6）上表现为：选择器能弹出，但选中文件后
+/// `didPickDocumentsAt` 不回调——不导入、不报错、诊断日志一行都没有，
+/// 看起来就是「点了没反应」；取消走另一条路径，反而正常。
+/// 现改为找到最顶层 UIViewController，做真正的 present。
+final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
+    /// 强持有当前选择器：delegate 是 weak，且避免连点两次时
+    /// 前一个选择器被释放导致回调丢失。
+    private static var active: ZipImportPicker?
+
+    private let kind: ResourcePackKind
+    private let onPick: (URL) -> Void
+
+    private init(kind: ResourcePackKind, onPick: @escaping (URL) -> Void) {
+        self.kind = kind
+        self.onPick = onPick
+    }
+
+    static func present(kind: ResourcePackKind, onPick: @escaping (URL) -> Void) {
+        guard active == nil else {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 文件选择器已在展示，忽略重复点击")
+            return
+        }
+        let picker = ZipImportPicker(kind: kind, onPick: onPick)
+        active = picker
+        picker.start()
+    }
+
+    private func start() {
+        guard let presenter = Self.topViewController() else {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 导入失败：找不到可弹出文件选择器的页面")
+            release()
+            return
+        }
+        // asCopy=false：2 GB 大包不让系统再复制一份，只拿安全作用域 URL；
+        // importPack 内 start/stop 访问并分块复制带进度。
+        // 类型给 .zip + .data：部分下载器存的 zip MIME 不标准，
+        // 只认 .zip 会在选择器里灰掉选不了；错文件由魔数 + zip 校验拦截。
+        let controller = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.zip, .data], asCopy: false)
+        controller.delegate = self
+        controller.allowsMultipleSelection = false
+        // iPad 全屏模态，避开 formSheet/pageSheet 下的回调兼容问题。
+        controller.modalPresentationStyle = .fullScreen
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 弹出文件选择器（UIKit 模态 present）")
+        presenter.present(controller, animated: true)
+    }
+
+    func documentPicker(
+        _ controller: UIDocumentPickerViewController,
+        didPickDocumentsAt urls: [URL]
+    ) {
+        // 这行没出现 = 回调没送达，问题在选择器；
+        // 出现了 = 问题在 importPack 内部，顺着后续日志看。
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 选择器回调 didPickDocumentsAt，共 \(urls.count) 个 URL")
+        guard let url = urls.first else {
+            DiagnosticLog.shared.logPack("\(kind.displayName) 选择器回调但 URL 列表为空")
+            release()
+            return
+        }
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) 已选择导入文件 \(url.lastPathComponent)")
+        onPick(url)
+        release()
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        DiagnosticLog.shared.logPack("\(kind.displayName) 取消选择导入文件")
+        release()
+    }
+
+    /// 异步释放：不在自身回调栈内把 self 释放掉。
+    private func release() {
+        DispatchQueue.main.async { ZipImportPicker.active = nil }
+    }
+
+    /// 最顶层可见控制器：沿 presentedViewController 链走到尽头，
+    /// 保证选择器压在最上层，不会被别的页面盖住或呈现失败。
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let ordered = scenes.sorted {
+            ($0.activationState == .foregroundActive ? 0 : 1)
+                < ($1.activationState == .foregroundActive ? 0 : 1)
+        }
+        for scene in ordered {
+            let windows = scene.windows
+            guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first,
+                  var top = window.rootViewController else { continue }
+            while let presented = top.presentedViewController, !presented.isBeingDismissed {
+                top = presented
+            }
+            return top
+        }
+        return nil
     }
 }
 
