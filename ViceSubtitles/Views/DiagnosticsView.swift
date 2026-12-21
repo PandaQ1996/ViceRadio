@@ -204,7 +204,7 @@ struct DiagnosticsView: View {
                 }
                 .frame(height: 260)
                 .background(Color.black.opacity(0.35))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous))
                 .onChange(of: log.recentLines.count) { count in
                     if count > 0 {
                         withAnimation(.easeOut(duration: 0.2)) {

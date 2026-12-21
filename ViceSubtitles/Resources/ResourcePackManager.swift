@@ -397,7 +397,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.11(12)：图标完整性修复（大围栏白底浅蓝图案/全球橙底等）；"
+            "资源包模块 0.1.12(13)：设置预览与主界面字幕层级一致、主题色接入资源包、圆角三档统一、资源包说明拆 info 卡/警告折叠、指引页状态图例；"
             + "ZipExtractor 本地头与中央目录尺寸校验 + inflate 失败字段日志；"
             + "连续启动未就绪计数（≥2 跳过自动 finalize+清理+提示）；"
             + "inflate 固定缓冲区；启动不自动解压/不自动导入，手动触发；data task 直写，"
@@ -1034,7 +1034,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             url: ResourcePackConfig.url(for: kind),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 120)
-        request.setValue("ViceRadio/0.1.11", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.1.12", forHTTPHeaderField: "User-Agent")
         // 防代理 gzip 重编码导致落盘字节数与 expectedBytes 不符。
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if existing > 0 {

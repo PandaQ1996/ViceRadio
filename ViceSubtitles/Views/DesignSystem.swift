@@ -10,6 +10,71 @@ import UIKit
 ///   同一电台每次同色；库类型（电台/歌曲/NPC/警用）有固定语义色。
 /// - 所有渐变/描边/辉光都用普通 SwiftUI Shape + shadow 实现，
 ///   iPad mini 6 上无性能负担。
+/// 圆角三档（0.1.12 统一）：控件 / 卡片 / 图标，全 App 只用这三档，
+/// 不再各写魔法数。唯一例外：28×16 的微型色板预览（SettingsView
+/// 预设主题色块）保留 4pt——control 档 13pt 已接近其高度一半，
+/// 会把矩形预览压成胶囊形，失去色块本意。
+enum ViceRadius {
+    /// 控件：按钮、胶囊、小图标底座。
+    static let control: CGFloat = 13
+    /// 卡片：ViceCard、预览卡、说明卡。
+    static let card: CGFloat = 23
+    /// 图标：台标徽章、引导页图标底座。
+    static let icon: CGFloat = 27
+}
+
+/// 主题色对比度工具（20 共享）：原为 ContentView 私有函数，
+/// ResourcePackView 浅色压暗也要用，抽到此处共用一份实现，
+/// 避免各页复制亮度算法后阈值/公式漂移。
+enum ViceColorContrast {
+    private static func rgbComponents(of color: Color)
+        -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (r, g, b)
+    }
+
+    /// WCAG 相对亮度（sRGB 线性化）。
+    private static func relativeLuminance(r: CGFloat, g: CGFloat,
+                                          b: CGFloat) -> Double {
+        func linearized(_ component: CGFloat) -> Double {
+            let value = Double(component)
+            return value <= 0.03928
+                ? value / 12.92
+                : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearized(r)
+            + 0.7152 * linearized(g)
+            + 0.0722 * linearized(b)
+    }
+
+    /// 等比压暗到目标亮度以内；已够暗则原样返回。
+    static func darkened(_ color: Color,
+                         maxLuminance: Double) -> Color {
+        let (r, g, b) = rgbComponents(of: color)
+        let luminance = relativeLuminance(r: r, g: g, b: b)
+        guard luminance > maxLuminance, luminance > 0 else {
+            return color
+        }
+        // 线性亮度约随缩放系数 2.2 次方变化，反推系数。
+        let factor = CGFloat(pow(maxLuminance / luminance, 1.0 / 2.2))
+        return Color(red: Double(r * factor),
+                     green: Double(g * factor),
+                     blue: Double(b * factor))
+    }
+
+    /// 两色按比例混合（fraction 为 other 占比）。
+    static func blended(_ color: Color, with other: Color,
+                        fraction: Double) -> Color {
+        let a = rgbComponents(of: color)
+        let b = rgbComponents(of: other)
+        let f = CGFloat(fraction)
+        return Color(red: Double(a.r + (b.r - a.r) * f),
+                     green: Double(a.g + (b.g - a.g) * f),
+                     blue: Double(a.b + (b.b - a.b) * f))
+    }
+}
+
 enum VicePalette {
     static let neonPink = Color(red: 0.96, green: 0.26, blue: 0.55)
     static let bayCyan = Color(red: 0.06, green: 0.76, blue: 0.80)
@@ -294,7 +359,7 @@ struct ViceBackground: View {
 /// 统一卡片外观：半透明底 + 细描边 + 大圆角。
 struct ViceCard: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
-    var cornerRadius: CGFloat = 24
+    var cornerRadius: CGFloat = ViceRadius.card
     var highlighted: Bool = false
     var highlightColors: [Color] = [VicePalette.neonPink, VicePalette.bayCyan]
 
@@ -323,7 +388,7 @@ struct ViceCard: ViewModifier {
 }
 
 extension View {
-    func viceCard(cornerRadius: CGFloat = 24, highlighted: Bool = false,
+    func viceCard(cornerRadius: CGFloat = ViceRadius.card, highlighted: Bool = false,
                   highlightColors: [Color] = [VicePalette.neonPink, VicePalette.bayCyan]) -> some View {
         modifier(ViceCard(cornerRadius: cornerRadius, highlighted: highlighted,
                           highlightColors: highlightColors))
@@ -380,10 +445,15 @@ struct StationBadge: View {
                                     radius: 6, y: 2)
                     }
                 } else {
-                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                // 徽章圆角按 size 比例（19）：34pt→8.8、84pt→21.8、
+                // 180/230pt→46.8/59.8，与 0.1.11 一致（不封顶，大徽章保持
+                // App 图标般的圆润比例；三档 ViceRadius 管固定尺寸控件/卡片）。
+                RoundedRectangle(cornerRadius: size * 0.26,
+                                 style: .continuous)
                     .fill(theme.gradient)
                 // 斜向高光，模拟霓虹招牌的玻璃感。
-                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                RoundedRectangle(cornerRadius: size * 0.26,
+                                 style: .continuous)
                     .fill(LinearGradient(
                         colors: [Color.white.opacity(0.28), .clear],
                         startPoint: .topLeading, endPoint: .center))

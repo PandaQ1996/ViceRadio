@@ -88,7 +88,7 @@ struct OnboardingView: View {
                         .frame(maxWidth: 360)
                         .padding(.vertical, 14)
                         .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
                                 .fill(VicePalette.brandGradient))
                 }
                 .buttonStyle(.plain)
@@ -113,10 +113,10 @@ struct OnboardingView: View {
                 .foregroundColor(.white)
                 .frame(width: 112, height: 112)
                 .background(
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    RoundedRectangle(cornerRadius: ViceRadius.icon, style: .continuous)
                         .fill(Color.white.opacity(0.14))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            RoundedRectangle(cornerRadius: ViceRadius.icon, style: .continuous)
                                 .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
             Text(page.title)
                 .font(.largeTitle.bold())

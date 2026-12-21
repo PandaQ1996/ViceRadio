@@ -1,40 +1,115 @@
-# Vice Radio
+# ViceSubtitles
 
-让 iPad 成为 GTA VI 的双语字幕副屏。Vice Radio 通过麦克风识别游戏外放的电台节目、歌曲与警用通讯，同步显示英文原文与简体中文翻译。安装资源后即可离线使用。
+GTA6 电台 / 歌词 / 广告 / 新闻双语字幕 App（iPadOS 16.6 原生版骨架）。
+麦克风聆听主机外放声音 -> 指纹识别当前内容与播放位置 -> 同步显示双语字幕。
+同类产品 ViceFrequency 闭源不可用；识别核心计划移植开源安卓项目
+cuicui-V5/gtavi-radio-zh-android 的 C++ 指纹引擎（已桥接接入，见下；
+引擎源码来源与授权见 ViceSubtitles/Native/Engine/NOTICE，个人自用）。
 
-支持 **iPadOS 16.6**（iPad mini 6 实测），无需连接主机，无需采集卡。
+## 目标与约束
 
-## 功能
+- 设备：iPad mini 6，iPadOS 16.6；deployment target 16.0，iPad only
+- Swift 5.9，只用 iPadOS 16.6 可用 API（ObservableObject，
+  禁用 @Observable / Liquid Glass / ContentUnavailableView 等新 API）
+- 零第三方依赖：SQLite 用系统 libsqlite3 C API，解压用系统 Compression 框架
+- 安装：未签名 IPA + TrollStore（巨魔）永久签名；
+  工程不配置签名证书/Team，构建关闭代码签名；
+  不带自定义 entitlements、不申请特殊权限，避免 TrollStore 安装失败。
+  麦克风权限说明与 `UIBackgroundModes = audio` 照常在 Info.plist 声明
 
-- **电台节目**：全部游戏电台节目识别，自动匹配电台标志与专属主题色
-- **歌曲与歌词**：识别曲名与歌手，同步双语歌词，歌曲自动对应所属电台
-- **警用通讯**：案件通报、嫌疑人描述与追捕动态
-- **阅读模式**：沉浸 / 专注两种模式，分栏与居中布局
-- **外观**：电台主题色、预设主题与自定义背景色
-- **离线识别**：资源包下载支持速度显示、暂停与断点续传，识别在设备端完成，不录音、不上传
+## 构建
 
-## 工作原理
+```sh
+# 1. 生成 Xcode 工程（需要 XcodeGen）
+xcodegen generate
 
-与听歌识曲类似：麦克风收听游戏外放，提取音频指纹，与设备上已安装的识别资源匹配，确定播放内容与位置，同步显示对应双语字幕。仅支持资源库已收录内容，不支持任意语音实时翻译。
+# 2a. 本地调试：在 Xcode 打开 ViceSubtitles.xcodeproj，
+#     临时改回 Automatic 签名并选 Team 后真机运行
+# 2b. 打未签名 IPA（云端/命令行，CODE_SIGNING_ALLOWED=NO 已在 project.yml 设置）：
+xcodebuild -project ViceSubtitles.xcodeproj -scheme ViceSubtitles \
+  -configuration Release -sdk iphoneos \
+  -derivedDataPath build build
+# 将 build/Build/Products/Release-iphoneos/ViceSubtitles.app
+# 放入 Payload/ 后 zip 改名为 ViceSubtitles.ipa，传到 iPad 用 TrollStore 安装
+```
 
-## 来源与致谢
+Info.plist 由 XcodeGen 按 `project.yml` 的 `info.properties` 生成，
+不要手写 `ViceSubtitles/Info.plist`（会被覆盖）。
 
-本项目为独立开发的非官方辅助应用，识别技术与资源来自社区开源项目，在此致谢：
+## 架构
 
-- **识别核心**：基于 [cuicui-V5/gtavi-radio-zh-android](https://github.com/cuicui-V5/gtavi-radio-zh-android) 的 C++ 指纹引擎移植适配到 iOS
-- **识别资源包**：来自上述项目的 Releases（radio / music / npc / police 资源包）
-- **字幕翻译**：来自 [liusihang/GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 及社区贡献者的听写、翻译与校对
-- **灵感来源**：[ViceFrequency](https://github.com/CedricChanning/ViceFrequency)（作者小红书 [@小蜗壳壳Cedric](https://xhslink.com/o/3DmQFz6EKCa)）。原项目仅支持 iPadOS 26 及以上，而我的设备停留在 iPadOS 16.6，无法安装使用，于是决定为旧系统另行开发一个适配版本。由于我并未实际体验过原项目，本应用的界面、功能与交互主要由 AI 依据其公开介绍生成，与原项目不存在代码层面的关联。
-- **相关项目**：[liusihang/Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（Windows）
-- 感谢 audfprint、ORBT、Zstandard 的开发者与贡献者
+```
+AudioCapture (AVAudioEngine, 22050Hz 单声道 Float32, 环形缓冲, 4096 帧回调)
+    -> RecognitionEngine.feed(pcm:sampleRate:)
+        |- MockRecognitionEngine    演示引擎：定时轮播演示匹配事件
+        '- NativeRecognitionEngine  真引擎：经 ObjC++ 桥调 C++ 指纹引擎
+            (Native/VSEngineBridge + Native/Engine/ 上游核心源码)
+    -> onMatch(RecognitionMatch: 库类型/contentID/电台/offset/置信度)
+    -> SubtitleViewModel -> SubtitleStore(SQLite 按 library+trackN+offset 查行)
+    -> ContentView 双语字幕（无字幕库时用内置 SampleSubtitles 演示）
 
-## 版权与声明
+ResourcePackManager: 下载 base_packs.zip -> ZipExtractor 解压
+    -> Documents/ResourcePacks/base/（radio/music/npc 三库，递归定位容错层级）
+    警用库为可选开关（二期，默认关）
+```
 
-Vice Radio 与 Rockstar Games、Take-Two Interactive 无隶属关系，未获官方认可或赞助。Grand Theft Auto VI 及相关商标、游戏内容、电台标志、音乐与歌词归各自权利人所有。译文许可见上游项目声明（CC BY-SA 4.0 适用于贡献者原创译文）。
+## 文件清单
 
-## 下一步计划
+| 文件 | 说明 |
+|---|---|
+| `project.yml` | XcodeGen 工程定义（bundle id、Info.plist、未签名构建） |
+| `ViceSubtitles/App/ViceSubtitlesApp.swift` | App 入口 |
+| `ViceSubtitles/App/AppSettings.swift` | 字号/深浅色/语言模式/主题色（UserDefaults 持久化） |
+| `ViceSubtitles/App/SubtitleViewModel.swift` | 识别流水线编排与主界面状态 |
+| `ViceSubtitles/Views/ContentView.swift` | 字幕主界面 |
+| `ViceSubtitles/Views/SettingsView.swift` | 设置页 |
+| `ViceSubtitles/Views/ResourcePackView.swift` | 资源包管理页（下载/解压进度） |
+| `ViceSubtitles/Audio/AudioCapture.swift` | 麦克风采集、环形缓冲、权限、后台音频、打断恢复 |
+| `ViceSubtitles/Recognition/RecognitionEngine.swift` | 引擎协议与匹配事件类型 |
+| `ViceSubtitles/Recognition/MockRecognitionEngine.swift` | Mock 演示引擎 |
+| `ViceSubtitles/Recognition/NativeRecognitionEngine.swift` | 真引擎：加载三库索引、worker 定时 step、快照映射匹配事件 |
+| `ViceSubtitles/Native/VSEngineBridge.h/.mm` | ObjC++ 桥（对应上游 JNI 语义，24-double 快照结构化） |
+| `ViceSubtitles/Native/Engine/` | 上游 C++ 引擎核心源码（原样复制，见 NOTICE） |
+| `ViceSubtitles/ViceSubtitles-Bridging-Header.h` | Swift -> ObjC 桥入口 |
+| `ViceSubtitles/Data/SubtitleStore.swift` | SQLite 字幕查询（libsqlite3 C API） |
+| `ViceSubtitles/Data/SampleSubtitles.swift` | 内置演示字幕 |
+| `ViceSubtitles/Resources/ResourcePackManager.swift` | 资源包下载/导入/警用库开关 |
+| `ViceSubtitles/Resources/ZipExtractor.swift` | 零依赖 ZIP 解压（Compression 框架） |
 
-- **V5**：加入应用内反馈入口，诊断日志可通过邮件发送，附带设备型号、系统版本与问题描述，便于收集修复
-- 稳定后发布 Release 并开源
-- 每周迭代一版，持续修复与优化
-- App Store 上架 / TestFlight 暂无计划，审核门槛较高，后续再评估
+## 引擎对齐状态与待真机/CI 验证点
+
+已对齐（研读报告 hidden_files/upstream-research.md）：ObjC++ 桥对应
+上游 JNI 17 方法语义；configure minVotes=9/margin=1.55；step 节拍
+420ms；字幕库真实 schema tracks + cue(n,a,b,src,zh,speaker)，
+警用 canon_id schema 二期预留；base_packs.zip 下载地址为上游
+GitHub Releases packs-v1.0.0（141.1 MiB，解压约 203 MB）；
+采集 22050Hz 单声道，引擎内部重采样 11025Hz。
+
+资源包与引擎已实测（2026-12-20，云电脑 Linux）：
+base_packs.zip 直链下载成功（147,961,270 B）；zip 顶层为
+{radio,music,npc}/ 三目录共 9 条目、全 deflate、无 ZIP64/加密，
+不含 conversations.bin（NPC 上下文降级为预期）；三库 fp_index.bin
+文件头与 manifest 一致且大小自洽；sqlite schema 与代码预期一致，
+tracks/cue 行数 radio 5056/33397、music 798/32172、npc 35485/82134；
+cue.speaker 三库全为 NULL（说话人中文名映射暂无数据可触发，
+待未来资源包/警用包）；radio station_zh 4959/5056 为空字符串，
+代码已按缺失回落 station_en。C++ 引擎 Linux 编译运行通过：
+真实三库加载 + 噪声输入不误锁；合成索引端到端匹配 1.68s 锁定、
+位置准确、step 约 14.5ms（合成小库）；真实三库搜索态 step
+首步约 3.2s（含 mmap 冷页）、节流后约 250–600ms（共享 CPU 环境，
+真机需复测）。修复上游 spectral_denoiser.hpp 缺 <cstdint>。
+
+仍需真机/CI 验证（本地无 Xcode，未编译运行 Swift/ObjC++）：
+
+1. **CI 编译**：xcodegen 生成工程后 .cpp/.mm 是否全部进 target、
+   bridging header 与 Swift 调用签名、gnu++20/libz/libsqlite3 链接。
+2. **资源包真机导入**：App 内下载 141 MiB + ZipExtractor 解压
+   （内存峰值：整包入内存 + 最大单文件 76 MB）需真机确认。
+3. **麦克风通路标定**：silenceDb=-70/micGain=2.5 为上游安卓默认值，
+   iOS AGC（.default mode）vs .measurement 对识别率的影响需 A/B；
+   外放音量/距离仍是识别率主因。
+4. **性能/发热**：极限高敏多视图并行在 iPad mini 6 上的 step_ms 与
+   throttle 触发情况，必要时降 sensitivity。
+5. **同步体验**：一期无位置插值/单调钳位（420ms 节拍刷新），
+   字幕切换延迟与抖动需真机评估；非 LOCKED 时上层保留上一行。
+6. **台标图**：资源包是否含电台台标、命名规则，替换主界面占位。

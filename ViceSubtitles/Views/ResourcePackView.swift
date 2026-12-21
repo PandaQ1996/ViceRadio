@@ -5,20 +5,35 @@ import UniformTypeIdentifiers
 /// 资源包管理页：基础包下载/解压进度、警用库可选下载（二期，默认关）。
 /// 2026-12-21 恢复外部文件导入：已下载的 zip 可直接选文件导入。
 struct ResourcePackView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
     /// 已点导入、等待系统复制所选文件（asCopy 复制阶段无进度 API，
     /// 回调前只能显示等待提示，防误以为没反应而取消/退出）。
     @State private var awaitingImportKind: ResourcePackKind?
 
+    /// 主题色（20）：浅色时压暗（相对亮度 ≤0.10，同 ContentView
+    /// accentOnBackground 阈值）——海湾青/落日橙原色在浅底 Form 上
+    /// 作 tint、状态字、info 图标对比不足看不清；深色用原色。
+    /// 本页所有主题色出现处（tint/图标/描边/进度/状态/图标渐变首色/
+    /// 阴影）统一走此值；bayCyan/nightPurple 品牌渐变色非主题色，不动。
+    private var accentOnBackground: Color {
+        colorScheme == .light
+            ? ViceColorContrast.darkened(settings.accentTheme.color,
+                                         maxLuminance: 0.10)
+            : settings.accentTheme.color
+    }
+
     var body: some View {
         Form {
             Section {
                 packRow(kind: .base)
+                infoCard(ResourcePackKind.base.detailText
+                         + "已有 base_packs.zip 文件时，可点「从文件导入」直接导入。")
+                warningGroup(
+                    "选中文件后系统会先复制约 148MB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。")
             } header: {
                 Text("基础资源包")
-            } footer: {
-                Text(ResourcePackKind.base.detailText
-                     + "已有 base_packs.zip 文件时，可点「从文件导入」直接导入。⚠️ 选中文件后系统会先复制约 148MB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。")
             }
 
             Section {
@@ -26,18 +41,19 @@ struct ResourcePackView: View {
                 packRow(kind: .police)
                     .disabled(!resourcePackManager.policePackEnabled)
                     .opacity(resourcePackManager.policePackEnabled ? 1.0 : 0.5)
+                infoCard(ResourcePackKind.police.detailText
+                         + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。")
+                warningGroup(
+                    "选中文件后系统会先复制约 2GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Radio」文件夹，回到本页点「扫描 Documents 并导入」。")
             } header: {
                 Text("警用对讲库")
-            } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。⚠️ 选中文件后系统会先复制约 2GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Radio」文件夹，回到本页点「扫描 Documents 并导入」。")
             }
 
             Section {
                 Button("扫描 Documents 并导入") {
                     resourcePackManager.scanDocumentsForManualImport()
                 }
-            } footer: {
-                Text("把 zip 拷到「我的 iPad > Vice Radio」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「开始解压」。")
+                infoCard("把 zip 拷到「我的 iPad > Vice Radio」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「开始解压」。")
             }
 
             Section("存储") {
@@ -71,7 +87,7 @@ struct ResourcePackView: View {
         }
         .scrollContentBackground(.hidden)
         .background(ViceBackground())
-        .tint(VicePalette.neonPink)
+        .tint(accentOnBackground)
         .navigationTitle("资源包管理")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -79,6 +95,45 @@ struct ResourcePackView: View {
             // 0.1.9：进页面不自动扫描/导入 Documents，防闪退循环；
             // 兜底通道改为下方手动按钮触发。
         }
+    }
+
+    /// 说明 info 卡：原 section footer 的常规说明拆到此处，
+    /// 语义图标 info.circle.fill + 主题色描边，不再挤在 footer 小字里。
+    private func infoCard(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .foregroundColor(accentOnBackground)
+            Text(text)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                .fill(accentOnBackground.opacity(0.08)))
+        .overlay(
+            RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                .strokeBorder(accentOnBackground.opacity(0.18), lineWidth: 1))
+    }
+
+    /// 警告 DisclosureGroup：原 footer 里的警告 emoji 段落拆到此处折叠展示，
+    /// 用语义图标 exclamationmark.triangle.fill（橙）替代 emoji。
+    private func warningGroup(_ text: String) -> some View {
+        DisclosureGroup {
+            Text(text)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+        } label: {
+            Label("导入注意事项", systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.orange)
+        }
+        .tint(.orange)
     }
 
     /// 选文件导入：由 UIKit 真正模态弹出选择器（见文件末尾 ZipImportPicker）。
@@ -98,9 +153,11 @@ struct ResourcePackView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
                         .fill(kind == .base
-                              ? AnyShapeStyle(VicePalette.brandGradient)
+                              ? AnyShapeStyle(LinearGradient(
+                                    colors: [accentOnBackground, VicePalette.bayCyan],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing))
                               : AnyShapeStyle(LinearGradient(
                                     colors: [VicePalette.bayCyan, VicePalette.nightPurple],
                                     startPoint: .topLeading, endPoint: .bottomTrailing)))
@@ -109,7 +166,7 @@ struct ResourcePackView: View {
                         .foregroundColor(.white)
                 }
                 .frame(width: 52, height: 52)
-                .shadow(color: VicePalette.neonPink.opacity(0.25), radius: 8, y: 3)
+                .shadow(color: accentOnBackground.opacity(0.25), radius: 8, y: 3)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(kind.displayName)
@@ -131,7 +188,7 @@ struct ResourcePackView: View {
             case .downloading(let progress), .importing(let progress),
                  .extracting(let progress), .paused(let progress):
                 ProgressView(value: progress, total: 1.0)
-                    .tint(VicePalette.neonPink)
+                    .tint(accentOnBackground)
             default:
                 EmptyView()
             }
@@ -265,7 +322,7 @@ struct ResourcePackView: View {
         switch state {
         case .ready: return .green
         case .failed: return .red
-        case .downloading, .importing, .extracting: return .accentColor
+        case .downloading, .importing, .extracting: return accentOnBackground
         case .paused: return .orange
         case .notDownloaded: return .secondary
         }
@@ -424,6 +481,7 @@ struct ResourcePackView_Previews: PreviewProvider {
     static var previews: some View {
         NavigationStack {
             ResourcePackView()
+                .environmentObject(AppSettings())
                 .environmentObject(ResourcePackManager())
         }
     }

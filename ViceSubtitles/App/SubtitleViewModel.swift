@@ -25,6 +25,9 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var statusText = "未开始"
     @Published private(set) var currentMatch: RecognitionMatch?
     @Published private(set) var currentLine: SubtitleLine?
+    /// 语音间歇（行间空隙/切歌空档/暂时无匹配）：保持上一句弱化显示，
+    /// 不弹「正在聆听/检测中」字样；新行到达自动恢复正常亮度。
+    @Published private(set) var isSubtitleGap = false
     @Published private(set) var previousLine: SubtitleLine?
     @Published private(set) var nextLine: SubtitleLine?
     @Published private(set) var stationName: String?
@@ -57,6 +60,8 @@ final class SubtitleViewModel: ObservableObject {
 
     private let audioCapture = AudioCapture()
     private var engine: RecognitionEngine?
+    /// 后台 prepare 进行中（防重复点开始；prepare 含警用库挂载）。
+    private var isPreparing = false
     /// radio/music/npc 各一份字幕库（资源包未下载时为空）。
     private var subtitleStores: [LibraryKind: SubtitleStore] = [:]
 
@@ -75,8 +80,15 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     func startRecognition() {
-        guard !isRecognizing else { return }
-        statusText = "正在准备…"
+        guard !isRecognizing, !isPreparing else { return }
+        // 每次开始前重新定位字幕库：警用包常在 App 启动后才导入就绪，
+        // 只靠 init/基础包状态变化刷新会漏掉 police store——引擎 prepare
+        // 自己定位得到警用库能认出轨，UI 却无库可查、字幕/内容全空
+        // （2026-12-21 日志：10:54 警用就绪、11:02 开始识别未重启）。
+        reloadSubtitleStore()
+        subtitleStores[.radio]?.prewarmSongStationMap()
+        isPreparing = true
+        statusText = "正在准备识别引擎…"
 
         let engine: RecognitionEngine
         switch engineKind {
@@ -105,21 +117,44 @@ final class SubtitleViewModel: ObservableObject {
             "准备识别 引擎=\(engineKind.displayName) 字幕库就绪=\(subtitleDatabaseReady)"
         )
 
-        do {
-            try engine.prepare()
-            if let native = engine as? NativeRecognitionEngine, let warning = native.lastWarning {
-                diagnosticLog.log("ENGINE", "警告：\(warning)")
+        // prepare 含警用库挂载（112.8 万轨 durations 扫描 + 大索引 mmap），
+        // 放后台队列，别堵主线程让「开始」看起来卡死。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try engine.prepare()
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, self.engine === engine else { return }
+                    self.isPreparing = false
+                    self.statusText = error.localizedDescription
+                    self.diagnosticLog.log(
+                        "ERROR", "引擎准备失败：\(error.localizedDescription)")
+                    self.engine = nil
+                }
+                return
             }
-        } catch {
-            statusText = error.localizedDescription
-            diagnosticLog.log("ERROR", "引擎准备失败：\(error.localizedDescription)")
-            self.engine = nil
-            return
+            DispatchQueue.main.async {
+                guard let self, self.engine === engine else { return }
+                if let native = engine as? NativeRecognitionEngine,
+                   let warning = native.lastWarning {
+                    self.diagnosticLog.log("ENGINE", "警告：\(warning)")
+                }
+                self.beginCapture(engine: engine)
+            }
         }
+    }
 
+    private func beginCapture(engine: RecognitionEngine) {
         Task { @MainActor in
             let granted = await self.audioCapture.requestPermission()
+            // 权限弹窗期间用户可能已点停止（engine 被置空/换新），
+            // 回来先确认还是同一个 engine，否则不要启动采集。
+            guard self.engine === engine else {
+                engine.stop()
+                return
+            }
             guard granted else {
+                self.isPreparing = false
                 self.diagnosticLog.log("ERROR", "麦克风权限被拒绝")
                 self.statusText = AudioCaptureError.microphonePermissionDenied.localizedDescription
                 engine.stop()
@@ -132,6 +167,7 @@ final class SubtitleViewModel: ObservableObject {
             do {
                 try self.audioCapture.start()
                 try engine.start()
+                self.isPreparing = false
                 self.isRecognizing = true
                 self.diagnosticLog.log("ENGINE", "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道")
                 self.statusText = self.engineKind == .mock
@@ -139,6 +175,7 @@ final class SubtitleViewModel: ObservableObject {
                     : "识别中"
                 self.observeInputLevel()
             } catch {
+                self.isPreparing = false
                 self.audioCapture.stop()
                 engine.stop()
                 self.engine = nil
@@ -154,10 +191,18 @@ final class SubtitleViewModel: ObservableObject {
         audioCapture.stop()
         engine?.stop()
         engine = nil
+        isPreparing = false
         isRecognizing = false
+        isSubtitleGap = false
+        lastMatchAt = nil
         inputLevel = 0
         lastDiagnostic = nil
         lastLoggedStationKey = nil
+        lastDisplayedTrackKey = nil
+        lastRadioStationEN = nil
+        lastRadioStationZH = nil
+        cachedInfoKey = nil
+        cachedInfo = nil
         diagnosticLog.log("ENGINE", "识别已停止")
         statusText = "已停止"
     }
@@ -188,12 +233,21 @@ final class SubtitleViewModel: ObservableObject {
     private var levelLogTick = 0
     /// 上次写入日志的认出内容键（库:轨:台名），变化才写 MATCH 行。
     private var lastLoggedStationKey: String?
-    /// 最近确认的电台英文名：广告/新闻/映射不到的歌保留它，
-    /// 映射到的歌与 DJ 串场会更新它（切台跟随，V4）。
+    /// 最近确认的电台英文名：DJ 串场/映射到的歌更新它，
+    /// 广告/新闻沿用它；未映射歌曲切歌时清掉，不报错台。
     private var lastRadioStationEN: String?
     private var lastRadioStationZH: String?
+    /// 上次已显示的轨键（库:轨）：判断是否切歌/切轨。
+    private var lastDisplayedTrackKey: String?
+    /// trackInfo 单轨缓存：同一轨每 step（250ms）重复查 SQL 无意义。
+    private var cachedInfoKey: String?
+    private var cachedInfo: ContentInfo?
+    /// 缺库懒刷新节流键：同一库只补刷一次，避免每 step 重定位。
+    private var lazyReloadAttemptedLibrary: LibraryKind?
     /// 上次被筛选过滤的内容键，日志去重（避免每 step 刷屏）。
     private var lastFilteredKey: String?
+    /// 最近一次有效匹配时刻：超过阈值无匹配视为间歇（弱化上一句）。
+    private var lastMatchAt: Date?
 
     private func observeInputLevel() {
         levelTimer?.invalidate()
@@ -202,6 +256,12 @@ final class SubtitleViewModel: ObservableObject {
         levelTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.isRecognizing {
+                // 间歇判定：已有字幕且 >2.5s 无新匹配 → 弱化保持上一句，
+                // 不切回聆听提示；匹配恢复时 handleMatch 清除。
+                if self.currentLine != nil, let last = self.lastMatchAt,
+                   Date().timeIntervalSince(last) > 2.5, !self.isSubtitleGap {
+                    self.isSubtitleGap = true
+                }
                 self.inputLevel = self.audioCapture.inputLevel
                 self.levelLogTick += 1
                 if self.levelLogTick % 7 == 0 {
@@ -226,11 +286,27 @@ final class SubtitleViewModel: ObservableObject {
         }
 
         // 真引擎事件带 trackN，按库查对应字幕库；Mock 演示无 trackN，
-        // 走内置演示字幕。
+        // 走内置演示字幕。库缺失时懒刷新一次（识别中导入警用包等场景，
+        // 引擎已能认、UI 无库会字幕全空）。
+        if match.trackN != nil, subtitleStores[match.library] == nil,
+           lazyReloadAttemptedLibrary != match.library {
+            lazyReloadAttemptedLibrary = match.library
+            reloadSubtitleStore()
+        }
         let store = match.trackN != nil ? subtitleStores[match.library] : nil
 
-        // 轨信息（电台名/标题/类别）：引擎不返回，查字幕库 tracks 表。
-        let info = match.trackN.flatMap { store?.trackInfo(trackN: $0) }
+        // 轨信息（电台名/标题/类别）：引擎不返回，查字幕库 tracks 表；
+        // 同一轨缓存，位置推进不重查。
+        let infoKey = match.trackN.map { "\(match.library.rawValue):\($0)" }
+        let info: ContentInfo?
+        if let infoKey, infoKey == cachedInfoKey {
+            info = cachedInfo
+        } else {
+            info = match.trackN.flatMap { store?.trackInfo(trackN: $0) }
+            cachedInfoKey = infoKey
+            cachedInfo = info
+        }
+        let isTrackChange = infoKey != nil && infoKey != lastDisplayedTrackKey
         var title = match.title ?? info?.title
         var displayEN: String?
         var displayZH: String?
@@ -252,22 +328,30 @@ final class SubtitleViewModel: ObservableObject {
                 displayZH = lastRadioStationZH
             }
         case .music:
-            // 歌曲查 radio 库 DJ 介绍片段 slug 映射所属电台，
-            // 切台后新歌立即带出新电台名/图标，不再卡上一台。
-            // 跨台同名歌（4 首）优先与上一电台一致的候选；
-            // 映射不到（包内无介绍片段）保留上一电台。
+            // 歌曲→电台映射优先于上一电台：切台后新歌立即带出新台名，
+            // 不再卡上一台。跨台同名歌（4 个 slug）映射本身有歧义，
+            // 才用上一电台消歧。
+            // 未映射（180 首无 DJ 介绍片段）：切歌即清旧台显示未识别，
+            // 避免切台后整首歌挂错台（如日志 You Might Think 挂 V-Rock、
+            // 实际 Vice City FM）；同一首歌延续锁定则保持当前显示不闪。
+            // 后续 DJ 串场/ident 会把电台补回来。
             let candidates = title.map {
                 subtitleStores[.radio]?.stations(forSongTitle: $0) ?? []
             } ?? []
-            let chosen = candidates.first { $0 == lastRadioStationEN }
-                ?? candidates.first
+            let chosen = candidates.count == 1
+                ? candidates.first
+                : candidates.first { $0 == lastRadioStationEN }
+                    ?? candidates.first
             if let chosen {
                 let split = StationNames.splitName(english: chosen, chinese: nil)
                 displayEN = split.en
                 displayZH = split.zh
+            } else if isTrackChange {
+                displayEN = nil
+                displayZH = nil
             } else {
-                displayEN = lastRadioStationEN
-                displayZH = lastRadioStationZH
+                displayEN = stationNameEN
+                displayZH = stationNameZH
             }
         case .police:
             displayZH = "警察对讲"
@@ -302,8 +386,13 @@ final class SubtitleViewModel: ObservableObject {
         // 通过筛选才提交状态与上一电台记忆。
         currentMatch = match
         libraryKind = match.library
-        if match.library == .radio || match.library == .music,
-           let displayEN {
+        lastDisplayedTrackKey = infoKey ?? lastDisplayedTrackKey
+        if match.library == .music, displayEN == nil, isTrackChange {
+            // 未映射切歌清旧台：后续广告/新闻也不得复活旧台名。
+            lastRadioStationEN = nil
+            lastRadioStationZH = nil
+        } else if match.library == .radio || match.library == .music,
+                  let displayEN {
             lastRadioStationEN = displayEN
             lastRadioStationZH = displayZH
         }
@@ -323,19 +412,6 @@ final class SubtitleViewModel: ObservableObject {
         stationNameZH = displayZH
         stationNameEN = displayEN
         self.stationName = stationName
-        self.contentTitle = title
-
-        // 认出内容变化才写日志（同一轨连续 step 不刷屏）。
-        let stationKey = "\(match.library.rawValue):\(match.trackN ?? -1):\(stationName ?? "")"
-        if stationKey != lastLoggedStationKey {
-            lastLoggedStationKey = stationKey
-            diagnosticLog.logStationChange(
-                stationName: stationName,
-                library: match.library,
-                trackN: match.trackN,
-                title: title
-            )
-        }
 
         // 当前字幕行 + 前后行：优先真实字幕库，无库时用内置演示字幕。
         let lines: [SubtitleLine]
@@ -350,7 +426,36 @@ final class SubtitleViewModel: ObservableObject {
             ?? lines.last { $0.startSeconds <= match.offsetSeconds }
             ?? SampleSubtitles.line(contentID: match.contentID, at: match.offsetSeconds)
 
-        currentLine = current
+        lastMatchAt = Date()
+        if let current {
+            currentLine = current
+            // 兜底上一行已结束 >1s（尾奏/行间长空隙）同样算间歇弱化，
+            // 避免最后一句以正常亮度挂满整个空档。
+            isSubtitleGap = match.offsetSeconds > current.endSeconds + 1.0
+        } else if currentLine != nil {
+            // 新轨/新段尚无字幕行（切歌前奏、串场空档）：保持上一句
+            // 弱化显示，不弹检测字样；从未有过字幕时才走聆听引导。
+            isSubtitleGap = true
+        }
+
+        // 警用轨无 title 列：trackInfo 已用首条 cue 原文作标题，
+        // 这里再以当前行兜底，内容行/日志不再是空。
+        if title == nil, match.library == .police {
+            title = current?.textEN ?? lines.first?.textEN
+        }
+        self.contentTitle = title
+
+        // 认出内容变化才写日志（同一轨连续 step 不刷屏）。
+        let stationKey = "\(match.library.rawValue):\(match.trackN ?? -1):\(stationName ?? "")"
+        if stationKey != lastLoggedStationKey {
+            lastLoggedStationKey = stationKey
+            diagnosticLog.logStationChange(
+                stationName: stationName,
+                library: match.library,
+                trackN: match.trackN,
+                title: title
+            )
+        }
 
         // 警察对讲：当前行地点关键词 → 切换警徽机构；
         // 当前行未命中时看前后行（调度常先报地点再报案情），
@@ -370,7 +475,9 @@ final class SubtitleViewModel: ObservableObject {
             }
         }
 
-        if let current, let index = lines.firstIndex(of: current) {
+        if current == nil, currentLine != nil {
+            // 间歇保持：前后行一并保留，避免弱化句周围布局跳动。
+        } else if let current, let index = lines.firstIndex(of: current) {
             previousLine = index > 0 ? lines[index - 1] : nil
             nextLine = index + 1 < lines.count ? lines[index + 1] : nil
         } else {

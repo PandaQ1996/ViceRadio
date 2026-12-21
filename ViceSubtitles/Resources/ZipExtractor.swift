@@ -16,8 +16,10 @@ enum ZipExtractorError: LocalizedError {
             return "不支持的压缩特性：\(detail)"
         case .unsafePath(let path):
             return "压缩包内含不安全路径，已拒绝解压：\(path)"
-        case .inflateFailed(let path):
-            return "解压失败：\(path)"
+        case .inflateFailed(let detail):
+            // detail 已含 path/method/尺寸/inLen/consumed/produced/written
+            // 字段（见 inflateStream），日志与界面提示共用同一份。
+            return "解压失败：\(detail)"
         }
     }
 }
@@ -127,31 +129,10 @@ enum ZipExtractor {
                   !entry.path.split(separator: "/").contains("..") else {
                 throw ZipExtractorError.unsafePath(entry.path)
             }
-            // 本地头 + 文件名/扩展字段 + 数据须完整落在文件内（截断检测）。
-            guard entry.localHeaderOffset <= fileSize,
-                  fileSize - entry.localHeaderOffset >= 30 else {
-                throw ZipExtractorError.corruptedArchive(
-                    "条目数据不完整（文件可能未下载完）：\(entry.path)")
-            }
-            try handle.seek(toOffset: entry.localHeaderOffset)
-            let header = [UInt8](try handle.read(upToCount: 30) ?? Data())
-            guard header.count == 30,
-                  Array(header[0..<4]) == [0x50, 0x4B, 0x03, 0x04] else {
-                throw ZipExtractorError.corruptedArchive("本地文件头损坏：\(entry.path)")
-            }
-            let headerBytes = 30
-                + UInt64(readUInt16(header, at: 26))
-                + UInt64(readUInt16(header, at: 28))
-            guard entry.localHeaderOffset <= fileSize,
-                  headerBytes <= fileSize - entry.localHeaderOffset else {
-                throw ZipExtractorError.corruptedArchive(
-                    "条目数据不完整（文件可能未下载完）：\(entry.path)")
-            }
-            let dataStart = entry.localHeaderOffset + headerBytes
-            guard entry.compressedSize <= fileSize - dataStart else {
-                throw ZipExtractorError.corruptedArchive(
-                    "条目数据不完整（文件可能未下载完）：\(entry.path)")
-            }
+            // 本地头与中央目录一致性（方法/文件名/尺寸/CRC，含
+            // ZIP64 extra 与 data descriptor 情形）+ 数据范围不
+            // 越界，统一由 verifyLocalHeader 校验（截断检测）。
+            _ = try verifyLocalHeader(entry, handle: handle, fileSize: fileSize)
             let (sum, overflow) = totalUncompressed
                 .addingReportingOverflow(entry.uncompressedSize)
             guard !overflow else {
@@ -167,6 +148,8 @@ enum ZipExtractor {
     private struct Entry {
         let path: String
         let method: UInt16
+        let flags: UInt16
+        let crc32: UInt32
         let compressedSize: UInt64
         let uncompressedSize: UInt64
         let localHeaderOffset: UInt64
@@ -299,7 +282,8 @@ enum ZipExtractor {
             }
 
             entries.append(Entry(
-                path: path, method: method,
+                path: path, method: method, flags: flags,
+                crc32: readUInt32(central, at: offset + 16),
                 compressedSize: compressedSize,
                 uncompressedSize: uncompressedSize,
                 localHeaderOffset: localHeaderOffset,
@@ -308,6 +292,143 @@ enum ZipExtractor {
             offset = nameStart + nameLength + extraLength + commentLength
         }
         return entries
+    }
+
+    /// 本地文件头与中央目录一致性校验（0.1.11 遗留项）：方法、
+    /// 加密位、文件名、压缩/解压尺寸、CRC 逐项比对，本地头
+    /// ZIP64 extra（0x0001，顺序 uncompressed、compressed）
+    /// 解析哨兵尺寸；data descriptor（flags bit3）时本地尺寸
+    /// 可为 0，非 0 时仍须与中央目录相等。任一不符按损坏包
+    /// 报错（带本地/中央两组数值），避免按中央目录尺寸盲读
+    /// 数据区、解压到一半才以 inflate 失败收场。返回数据起始偏移。
+    private static func verifyLocalHeader(
+        _ entry: Entry, handle: FileHandle, fileSize: UInt64
+    ) throws -> UInt64 {
+        guard entry.localHeaderOffset <= fileSize,
+              fileSize - entry.localHeaderOffset >= 30 else {
+            throw ZipExtractorError.corruptedArchive(
+                "条目数据不完整（文件可能未下载完）：\(entry.path)")
+        }
+        try handle.seek(toOffset: entry.localHeaderOffset)
+        let header = [UInt8](try handle.read(upToCount: 30) ?? Data())
+        guard header.count == 30,
+              Array(header[0..<4]) == [0x50, 0x4B, 0x03, 0x04] else {
+            throw ZipExtractorError.corruptedArchive("本地文件头损坏：\(entry.path)")
+        }
+        let localFlags = readUInt16(header, at: 6)
+        let localMethod = readUInt16(header, at: 8)
+        guard localMethod == entry.method else {
+            throw ZipExtractorError.corruptedArchive(
+                "本地头方法与中央目录不符：\(entry.path)"
+                + "（本地 \(localMethod)/中央 \(entry.method)）")
+        }
+        guard (localFlags & 0x1 != 0) == entry.isEncrypted else {
+            throw ZipExtractorError.corruptedArchive(
+                "本地头加密位与中央目录不符：\(entry.path)"
+                + "（本地 flags \(localFlags)/中央 flags \(entry.flags)）")
+        }
+        let localCRC = readUInt32(header, at: 14)
+        if localCRC != 0, entry.crc32 != 0, localCRC != entry.crc32 {
+            throw ZipExtractorError.corruptedArchive(
+                "本地头 CRC 与中央目录不符：\(entry.path)"
+                + "（本地 \(localCRC)/中央 \(entry.crc32)）")
+        }
+        var localCompressed = UInt64(readUInt32(header, at: 18))
+        var localUncompressed = UInt64(readUInt32(header, at: 22))
+        let nameLength = Int(readUInt16(header, at: 26))
+        let extraLength = Int(readUInt16(header, at: 28))
+        let headerBytes = 30 + UInt64(nameLength) + UInt64(extraLength)
+        guard headerBytes <= fileSize - entry.localHeaderOffset else {
+            throw ZipExtractorError.corruptedArchive(
+                "条目数据不完整（文件可能未下载完）：\(entry.path)")
+        }
+        let nameExtra = [UInt8](
+            try handle.read(upToCount: nameLength + extraLength) ?? Data())
+        guard nameExtra.count == nameLength + extraLength else {
+            throw ZipExtractorError.corruptedArchive(
+                "条目数据不完整（文件可能未下载完）：\(entry.path)")
+        }
+        let localName = String(
+            decoding: nameExtra[0..<nameLength], as: UTF8.self)
+        guard localName == entry.path else {
+            throw ZipExtractorError.corruptedArchive(
+                "本地头文件名与中央目录不符：本地 \(localName)/中央 \(entry.path)")
+        }
+        // 本地 ZIP64 extra：哨兵尺寸在此按 uncompressed、
+        // compressed 顺序以 8 字节出现（与中央目录规则相同）。
+        if localUncompressed == 0xFFFF_FFFF || localCompressed == 0xFFFF_FFFF {
+            var extraOffset = nameLength
+            let extraEnd = nameLength + extraLength
+            var found = false
+            while extraOffset + 4 <= extraEnd {
+                let tag = readUInt16(nameExtra, at: extraOffset)
+                let size = Int(readUInt16(nameExtra, at: extraOffset + 2))
+                if tag == 0x0001 {
+                    var cursor = extraOffset + 4
+                    let fieldEnd = min(extraEnd, extraOffset + 4 + size)
+                    func readZip64Field() throws -> UInt64 {
+                        guard cursor + 8 <= fieldEnd else {
+                            throw ZipExtractorError.corruptedArchive(
+                                "本地头 ZIP64 扩展字段截断：\(entry.path)")
+                        }
+                        defer { cursor += 8 }
+                        return readUInt64(nameExtra, at: cursor)
+                    }
+                    // 本地头 ZIP64 extra 与中央目录不同：部分
+                    // 写入器即使只有一个哨兵字段也同时写
+                    // uncompressed+compressed 两值（16 字节），
+                    // 此时按双值顺序读、只取哨兵对应项；
+                    // 8 字节时才是单哨兵值。
+                    if fieldEnd - cursor >= 16 {
+                        let zip64Uncompressed = try readZip64Field()
+                        let zip64Compressed = try readZip64Field()
+                        if localUncompressed == 0xFFFF_FFFF {
+                            localUncompressed = zip64Uncompressed
+                        }
+                        if localCompressed == 0xFFFF_FFFF {
+                            localCompressed = zip64Compressed
+                        }
+                    } else {
+                        if localUncompressed == 0xFFFF_FFFF {
+                            localUncompressed = try readZip64Field()
+                        }
+                        if localCompressed == 0xFFFF_FFFF {
+                            localCompressed = try readZip64Field()
+                        }
+                    }
+                    found = true
+                    break
+                }
+                extraOffset += 4 + size
+            }
+            guard found else {
+                throw ZipExtractorError.corruptedArchive(
+                    "本地头 ZIP64 条目缺少扩展字段：\(entry.path)")
+            }
+        }
+        // data descriptor（bit3）时本地尺寸可为 0（数据后才写）；
+        // 非 0 的本地尺寸必须与中央目录相等，0 只在 bit3 时放行。
+        let usesDataDescriptor = (localFlags | entry.flags) & 0x8 != 0
+        if localCompressed != 0 || !usesDataDescriptor {
+            guard localCompressed == entry.compressedSize else {
+                throw ZipExtractorError.corruptedArchive(
+                    "本地头压缩尺寸与中央目录不符：\(entry.path)"
+                    + "（本地 \(localCompressed)/中央 \(entry.compressedSize)）")
+            }
+        }
+        if localUncompressed != 0 || !usesDataDescriptor {
+            guard localUncompressed == entry.uncompressedSize else {
+                throw ZipExtractorError.corruptedArchive(
+                    "本地头解压尺寸与中央目录不符：\(entry.path)"
+                    + "（本地 \(localUncompressed)/中央 \(entry.uncompressedSize)）")
+            }
+        }
+        let dataStart = entry.localHeaderOffset + headerBytes
+        guard entry.compressedSize <= fileSize - dataStart else {
+            throw ZipExtractorError.corruptedArchive(
+                "条目数据不完整（文件可能未下载完）：\(entry.path)")
+        }
+        return dataStart
     }
 
     // MARK: - 单条目流式解压
@@ -341,26 +462,10 @@ enum ZipExtractor {
             withIntermediateDirectories: true
         )
 
-        // 本地文件头之后才是数据，文件名/扩展字段长度以本地头为准。
-        try handle.seek(toOffset: entry.localHeaderOffset)
-        let localHeader = [UInt8](try handle.read(upToCount: 30) ?? Data())
-        guard localHeader.count == 30,
-              Array(localHeader[0..<4]) == [0x50, 0x4B, 0x03, 0x04] else {
-            throw ZipExtractorError.corruptedArchive("本地文件头损坏：\(entry.path)")
-        }
-        let localNameLength = UInt64(readUInt16(localHeader, at: 26))
-        let localExtraLength = UInt64(readUInt16(localHeader, at: 28))
-        let headerBytes = 30 + localNameLength + localExtraLength
-        guard entry.localHeaderOffset <= fileSize,
-              headerBytes <= fileSize - entry.localHeaderOffset else {
-            throw ZipExtractorError.corruptedArchive(
-                "条目数据不完整：\(entry.path)")
-        }
-        let dataStart = entry.localHeaderOffset + headerBytes
-        guard entry.compressedSize <= fileSize - dataStart else {
-            throw ZipExtractorError.corruptedArchive(
-                "条目数据不完整：\(entry.path)")
-        }
+        // 本地文件头之后才是数据；本地头与中央目录一致性
+        // （方法/文件名/尺寸/CRC）先校验再读数据区。
+        let dataStart = try verifyLocalHeader(
+            entry, handle: handle, fileSize: fileSize)
         try handle.seek(toOffset: dataStart)
 
         _ = fileManager.createFile(atPath: targetURL.path, contents: nil)
@@ -391,7 +496,8 @@ enum ZipExtractor {
             }
         case 8: // deflate：Compression 流式解码
             written = try inflateStream(
-                handle: handle, compressedSize: entry.compressedSize,
+                handle: handle, method: entry.method,
+                compressedSize: entry.compressedSize,
                 uncompressedSize: entry.uncompressedSize,
                 output: output, path: entry.path, onProgress: onProgress)
         default:
@@ -399,7 +505,11 @@ enum ZipExtractor {
                 "压缩方法 \(entry.method)（\(entry.path)）")
         }
         guard written == entry.uncompressedSize else {
-            throw ZipExtractorError.inflateFailed(entry.path)
+            throw ZipExtractorError.inflateFailed(
+                "path=\(entry.path) method=\(entry.method) "
+                + "compressedSize=\(entry.compressedSize) "
+                + "uncompressedSize=\(entry.uncompressedSize) "
+                + "written=\(written)，解压字节数与中央目录不符")
         }
     }
 
@@ -419,12 +529,33 @@ enum ZipExtractor {
     /// >2 GB 条目在 Int32/UInt32 上的溢出。
     private static func inflateStream(
         handle: FileHandle,
+        method: UInt16,
         compressedSize: UInt64,
         uncompressedSize: UInt64,
         output: FileHandle,
         path: String,
         onProgress: (UInt64) -> Void
     ) throws -> UInt64 {
+        // 失败日志字段（0.1.11 遗留项）：每次抛错都带
+        // path/method/压缩与解压尺寸/inLen（本轮喂入）/
+        // consumed/produced（累计，本轮值附后）/written，
+        // 经 errorDescription 进 DiagnosticLog 与界面提示。
+        var totalConsumed: UInt64 = 0
+        var totalProduced: UInt64 = 0
+        var written: UInt64 = 0
+        var lastInLen = 0
+        var lastConsumed = 0
+        var lastProduced = 0
+        func failure(_ reason: String) -> ZipExtractorError {
+            .inflateFailed(
+                "path=\(path) method=\(method) "
+                + "compressedSize=\(compressedSize) "
+                + "uncompressedSize=\(uncompressedSize) "
+                + "inLen=\(lastInLen) "
+                + "consumed=\(totalConsumed)（本轮 \(lastConsumed)）"
+                + "produced=\(totalProduced)（本轮 \(lastProduced)）"
+                + "written=\(written)，\(reason)")
+        }
         let capacity = chunkSize
         let srcBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
         let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
@@ -437,13 +568,12 @@ enum ZipExtractor {
             src_ptr: UnsafePointer(srcBuffer), src_size: 0, state: nil)
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
             == COMPRESSION_STATUS_OK else {
-            throw ZipExtractorError.inflateFailed(path)
+            throw failure("compression_stream_init 失败")
         }
         defer { compression_stream_destroy(&stream) }
 
         var remaining = compressedSize // 尚未读入缓冲区的压缩字节
         var srcCount = 0 // srcBuffer[0..<srcCount] 为未消费输入
-        var written: UInt64 = 0
         var finished = false
         while !finished {
             // 补满输入缓冲区（未消费部分已前移到缓冲区头部）。
@@ -452,8 +582,7 @@ enum ZipExtractor {
                     let want = Int(min(UInt64(capacity - srcCount), remaining))
                     guard let chunk = try handle.read(upToCount: want),
                           !chunk.isEmpty, chunk.count <= want else {
-                        throw ZipExtractorError.corruptedArchive(
-                            "条目数据不完整：\(path)")
+                        throw failure("条目数据不完整（读取压缩数据失败）")
                     }
                     chunk.withUnsafeBytes { raw in
                         if let base = raw.baseAddress {
@@ -468,6 +597,7 @@ enum ZipExtractor {
             // 本轮及后续排空轮次都带 FINALIZE。
             let flags: Int32 = remaining == 0
                 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+            lastInLen = srcCount
             stream.src_ptr = UnsafePointer(srcBuffer)
             stream.src_size = srcCount
             stream.dst_ptr = dstBuffer
@@ -476,14 +606,25 @@ enum ZipExtractor {
             // 边界校验：框架回报的剩余量不得超过喂入量。
             guard stream.dst_size >= 0, stream.dst_size <= capacity,
                   stream.src_size >= 0, stream.src_size <= srcCount else {
-                throw ZipExtractorError.inflateFailed(path)
+                throw failure(
+                    "框架回报越界 src_size=\(stream.src_size) "
+                    + "dst_size=\(stream.dst_size) status=\(status)")
             }
             let produced = capacity - stream.dst_size
             let consumed = srcCount - stream.src_size
+            lastConsumed = consumed
+            lastProduced = produced
+            totalConsumed += UInt64(consumed)
+            totalProduced += UInt64(produced)
             if produced > 0 {
                 guard written + UInt64(produced) <= uncompressedSize else {
                     throw ZipExtractorError.corruptedArchive(
-                        "解压输出超过中央目录声明大小：\(path)")
+                        "解压输出超过中央目录声明大小：path=\(path) "
+                        + "method=\(method) compressedSize=\(compressedSize) "
+                        + "uncompressedSize=\(uncompressedSize) "
+                        + "inLen=\(lastInLen) consumed=\(totalConsumed)"
+                        + "（本轮 \(lastConsumed)）produced=\(totalProduced)"
+                        + "（本轮 \(lastProduced)）written=\(written)")
                 }
                 try autoreleasepool {
                     try output.write(
@@ -503,17 +644,25 @@ enum ZipExtractor {
                     // 无进展：还有输入可补则下一轮补满再试；
                     // 输入已尽或缓冲区满仍无进展即判定失败，防死循环。
                     if remaining == 0 || srcCount == capacity {
-                        throw ZipExtractorError.inflateFailed(path)
+                        throw failure(
+                            "inflate 无进展（remaining=\(remaining) "
+                            + "srcCount=\(srcCount) status=\(status)）")
                     }
                 }
             case COMPRESSION_STATUS_END:
                 guard remaining == 0 else {
                     throw ZipExtractorError.corruptedArchive(
-                        "deflate 流提前结束，仍有 \(remaining) 字节未读：\(path)")
+                        "deflate 流提前结束，仍有 \(remaining) 字节未读："
+                        + "path=\(path) method=\(method) "
+                        + "compressedSize=\(compressedSize) "
+                        + "uncompressedSize=\(uncompressedSize) "
+                        + "inLen=\(lastInLen) consumed=\(totalConsumed)"
+                        + "（本轮 \(lastConsumed)）produced=\(totalProduced)"
+                        + "（本轮 \(lastProduced)）written=\(written)")
                 }
                 finished = true
             default:
-                throw ZipExtractorError.inflateFailed(path)
+                throw failure("compression_stream_process 失败 status=\(status)")
             }
         }
         return written

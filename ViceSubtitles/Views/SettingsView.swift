@@ -19,23 +19,28 @@ struct SettingsView: View {
                             .monospacedDigit()
                     }
                     Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
-                    // 实时预览（与主界面字幕卡同款层级：英文白、中文主题色）
-                    VStack(alignment: .leading, spacing: 4) {
-                        if settings.languageMode != .chineseOnly {
-                            Text("Welcome back to Vice City.")
-                                .font(.system(size: settings.fontSize, weight: .semibold, design: .rounded))
-                                .lineSpacing(settings.fontSize * 0.16)
-                        }
+                    // 实时预览：与主界面当前行字幕完全同层级——中文在前
+                    // 1.10 倍粗体、英文在后 0.82 倍 rounded semibold，
+                    // 两行同 foreground（英文 0.88 不透明弱化），
+                    // 不再中文主题色/英文在前。行距与主界面一致。
+                    VStack(alignment: .leading, spacing: 8) {
                         if settings.languageMode != .englishOnly {
                             Text("欢迎回到罪恶都市。")
-                                .font(.system(size: settings.fontSize * 1.04, weight: .bold))
-                                .foregroundColor(settings.accentTheme.color)
+                                .font(.system(size: settings.fontSize * 1.10, weight: .bold))
+                                .foregroundColor(.primary)
                                 .lineSpacing(settings.fontSize * 0.20)
+                        }
+                        if settings.languageMode != .chineseOnly {
+                            Text("Welcome back to Vice City.")
+                                .font(.system(size: settings.fontSize * 0.82,
+                                              weight: .semibold, design: .rounded))
+                                .foregroundColor(Color.primary.opacity(0.88))
+                                .lineSpacing(settings.fontSize * 0.16)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
-                    .viceCard(cornerRadius: 16, highlighted: true,
+                    .viceCard(cornerRadius: ViceRadius.card, highlighted: true,
                               highlightColors: [settings.accentTheme.color, VicePalette.bayCyan])
                     .padding(.vertical, 4)
                 }
@@ -75,6 +80,10 @@ struct SettingsView: View {
                     Picker("预设主题", selection: $settings.backgroundPreset) {
                         ForEach(BackgroundPreset.allCases) { preset in
                             HStack {
+                                // 28×16 微型色块保留 4pt（24 评估）：
+                                // ViceRadius.control=13 接近高度一半，
+                                // 会压成胶囊形；此为三档圆角的唯一例外，
+                                // 见 DesignSystem ViceRadius 注释。
                                 RoundedRectangle(cornerRadius: 4)
                                     .fill(LinearGradient(
                                         colors: preset.gradientColors,
@@ -210,6 +219,17 @@ struct GuideView: View {
                 guideRow("mic.fill", "麦克风模式选「宽谱」：开始识别后从右上角下滑打开控制中心→麦克风模式→宽谱。语音隔离会压掉电视声音，导致识别慢/漏认；电平保持约 -20～-12 dB（诊断页可看）。")
             }
 
+            Section("识别状态图例") {
+                // 与主界面右上角状态圆点同语义同色（RecognitionDot）：
+                // 金=识别中、绿=已锁定、灰=未识别。
+                legendRow(isActive: true, isLocked: false,
+                          text: "金色（呼吸）：识别中，正在聆听外放声音，尚未锁定电台。")
+                legendRow(isActive: true, isLocked: true,
+                          text: "绿色：已锁定，已认出当前电台/节目，字幕同步显示中。")
+                legendRow(isActive: false, isLocked: false,
+                          text: "灰色：未识别，未开始或已停止识别；异常时圆点旁会另显文字提示。")
+            }
+
             Section("功能栏与专注模式") {
                 guideRow("hand.tap", "隐藏/显示功能栏：点按屏幕任意空白处。识别中功能栏默认隐藏，点一下空白处呼出，再点一下隐藏。")
                 guideRow("textformat.size", "底部功能栏可调字号、深浅色与主题色；右下角胶囊按钮随时开始/暂停识别。")
@@ -233,6 +253,17 @@ struct GuideView: View {
         .background(ViceBackground())
         .navigationTitle("操作指引")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func legendRow(isActive: Bool, isLocked: Bool, text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            RecognitionDot(isActive: isActive, isLocked: isLocked)
+                .frame(width: 24)
+                .padding(.top, 5)
+            Text(text)
+                .font(.subheadline)
+        }
+        .padding(.vertical, 2)
     }
 
     private func guideRow(_ icon: String, _ text: String) -> some View {

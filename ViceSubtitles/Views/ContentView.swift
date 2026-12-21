@@ -12,6 +12,9 @@ struct ContentView: View {
     @State private var menuToggled = false
     @State private var centeredLayout = false
     @State private var focusMode = false
+    /// 专注模式 chrome 可见性（11）：进入/点屏后显示，3s 后淡出。
+    @State private var focusChromeVisible = true
+    @State private var focusChromeWorkItem: DispatchWorkItem?
     @State private var showOnboarding = false
 
     /// 窗口尺寸分档（分屏/侧拉/旋转自适应，借鉴 ViceFrequency 0.3.4）：
@@ -86,15 +89,40 @@ struct ContentView: View {
     private var foregroundDim: Color { foreground.opacity(0.78) }
     private var chipFill: Color { foreground.opacity(isLightBackground ? 0.10 : 0.16) }
     private var chipStroke: Color { foreground.opacity(0.24) }
-    /// 浅底上青色太淡，强调色改深青保证可读。
+    /// 主界面强调色接用户主题色（7）：深底用原色；
+    /// 浅底把主题色压暗（相对亮度 ≤0.10）保对比，
+    /// 青/橙原色在浅底上太淡、作图标/选中态看不清。
     private var accentOnBackground: Color {
         isLightBackground
-            ? Color(red: 0.0, green: 0.42, blue: 0.52)
-            : VicePalette.bayCyan
+            ? ViceColorContrast.darkened(settings.accentTheme.color,
+                                       maxLuminance: 0.10)
+            : settings.accentTheme.color
+    }
+
+    /// 选中态底座（7）：主题色半透明填充，浅底用压暗色。
+    private var accentSelectedFill: Color {
+        accentOnBackground.opacity(isLightBackground ? 0.16 : 0.24)
+    }
+
+    /// 开始按钮渐变（7）：主题色 → 主题色混夜幕紫，
+    /// 两端都压暗到白字对比 ≥5.5:1（末端亮度 ≤0.14），
+    /// 浅底再压深一档（≤0.09），按钮边缘与浅底拉开。
+    private var startButtonGradient: LinearGradient {
+        let accent = settings.accentTheme.color
+        let end = ViceColorContrast.blended(
+            accent, with: VicePalette.nightPurple, fraction: 0.35)
+        return LinearGradient(
+            colors: [
+                ViceColorContrast.darkened(accent,
+                                           maxLuminance: isLightBackground ? 0.055 : 0.085),
+                ViceColorContrast.darkened(end,
+                                           maxLuminance: isLightBackground ? 0.09 : 0.14)
+            ],
+            startPoint: .leading, endPoint: .trailing)
     }
 
     /// 异常/提示文案：正常状态（未开始/识别中/已停止）只显示右上角
-    /// 小圆点不带文字；筛选提示、权限/引擎错误才显示文字胶囊。
+    /// 小圆点 + 11pt 小字（8）；筛选/准备/权限/引擎错误才显示文字胶囊。
     private var statusNotice: String? {
         let text = viewModel.statusText
         let normal = ["未开始", "已停止", "识别中"]
@@ -102,6 +130,47 @@ struct ContentView: View {
             return nil
         }
         return text
+    }
+
+    /// 正在准备识别引擎（9）：ViewModel.isPreparing 为 private，
+    /// 本文件按状态文案前缀推导，胶囊内显示 ProgressView。
+    private var isPreparingNotice: Bool {
+        viewModel.statusText.hasPrefix("正在准备")
+    }
+
+    /// 状态圆点旁 11pt 小字（8）：待机/识别中/已锁定。
+    private var statusDotLabel: String {
+        if !viewModel.isRecognizing { return "待机" }
+        return isLocked ? "已锁定" : "识别中"
+    }
+
+    /// 顶栏/浮动按钮 chrome 是否可见（11/21）：非专注常显；
+    /// 专注模式进入后显示 3s 再淡出，点屏只切换 chrome 显隐，
+    /// 退出专注只走顶栏眼睛按钮。
+    private var chromeVisible: Bool { !focusMode || focusChromeVisible }
+
+    private func scheduleFocusChromeFade() {
+        focusChromeWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            withAnimation(.easeInOut(duration: 0.4)) {
+                if focusMode { focusChromeVisible = false }
+            }
+        }
+        focusChromeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
+    }
+
+    private func setFocusMode(_ enabled: Bool) {
+        withAnimation(.easeInOut(duration: 0.3)) {
+            focusMode = enabled
+            focusChromeVisible = true
+        }
+        if enabled {
+            scheduleFocusChromeFade()
+        } else {
+            focusChromeWorkItem?.cancel()
+            focusChromeWorkItem = nil
+        }
     }
 
     /// 未识别时菜单常显；识别中由点按切换。
@@ -133,11 +202,22 @@ struct ContentView: View {
                     .animation(.easeInOut(duration: 0.3), value: useSplitLayout)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            // 专注模式点按任意处退出复原（V4 修退不出）。
-                            if focusMode {
-                                focusMode = false
+                        if focusMode {
+                            // 点屏只切换 chrome 显隐（21），不退出专注；
+                            // 退出只走顶栏眼睛按钮。复显时重新计时 3s 淡出（11），
+                            // 手动隐藏时取消待执行的淡出。
+                            let showing = !focusChromeVisible
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                focusChromeVisible = showing
+                            }
+                            if showing {
+                                scheduleFocusChromeFade()
                             } else {
+                                focusChromeWorkItem?.cancel()
+                                focusChromeWorkItem = nil
+                            }
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.25)) {
                                 menuToggled.toggle()
                             }
                         }
@@ -162,9 +242,11 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     topChrome(size: size)
-                    // 小窗菜单已含开始按钮，右下胶囊让位避免重叠裁切。
-                    if !(menuVisible && windowClass(for: size) == .compact) {
+                    // 菜单与开始胶囊互斥（1）：菜单可见时不渲染浮动按钮，
+                    // 开始/停止只走菜单内按钮；菜单收起才显示右下胶囊。
+                    if !menuVisible {
                         bottomRightControl(size: size)
+                            .transition(.opacity)
                     }
                 }
                 .frame(width: size.width, height: size.height)
@@ -226,7 +308,7 @@ struct ContentView: View {
         Group {
             if centeredLayout {
                 subtitlePanel(alignment: .center, size: size)
-                    .frame(maxWidth: min(900, size.width - 72))
+                    .frame(maxWidth: min(660, size.width - 72))
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 HStack(alignment: .center, spacing: size.width < 900 ? 28 : 48) {
@@ -247,33 +329,46 @@ struct ContentView: View {
     // MARK: - 顶栏与右下控制（ViceFrequency 式半透明胶囊）
 
     private func topChrome(size: CGSize) -> some View {
-        VStack {
-            HStack(alignment: .center, spacing: 12) {
+        let compact = size.width < 560
+        return VStack {
+            HStack(alignment: .center, spacing: compact ? 8 : 12) {
+                // 左品牌半透明胶囊（15）：tracking 0.5、高度 44；
+                // 小窗只留波形图标（居中布局的台标/台名也隐藏）。
                 HStack(spacing: 8) {
                     Image(systemName: "waveform")
                         .font(.subheadline.weight(.bold))
-                    if size.width >= 560 {
+                    if !compact {
                         Text("Vice Radio")
                             .font(.subheadline.weight(.bold))
+                            .tracking(0.5)
                             .lineLimit(1)
+                            .fixedSize()
                     }
-                    if centeredLayout {
+                    if centeredLayout, !compact {
                         StationBadge(theme: stationTheme,
                                      isActive: viewModel.isRecognizing,
-                                     size: size.width < 560 ? 28 : 34)
+                                     size: 34)
                         Text(displayStationZH ?? displayStationEN ?? "")
                             .font(.caption.weight(.semibold))
+                            .tracking(0.5)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 200, alignment: .leading)
                     }
                 }
                 .foregroundColor(foreground)
-                .opacity(focusMode ? 0 : 0.9)
-                Spacer()
-                // 识别状态：右上角小圆点弱化，异常才带文字（0.1.11）。
+                .padding(.horizontal, compact ? 12 : 14)
+                .frame(height: 44)
+                .background(Capsule().fill(.ultraThinMaterial)
+                    .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
+                Spacer(minLength: 0)
+                // 异常/准备胶囊（9）：正在准备时带 ProgressView。
                 if let notice = statusNotice {
                     HStack(spacing: 6) {
-                        if viewModel.isPreparing {
-                            ProgressView().controlSize(.small)
+                        if isPreparingNotice {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(foreground)
                         }
                         Text(notice)
                     }
@@ -287,22 +382,35 @@ struct ContentView: View {
                         .overlay(Capsule().strokeBorder(
                             VicePalette.sunsetOrange.opacity(0.55), lineWidth: 1))
                 }
-                RecognitionDot(isActive: viewModel.isRecognizing,
-                               isLocked: isLocked,
-                               accessibilityText: viewModel.statusText)
-                    .opacity(focusMode ? 0 : 1)
-                HStack(spacing: 4) {
+                // 状态圆点 + 11pt 小字（8）；异常胶囊在场时省小字防小窗溢出。
+                HStack(spacing: 6) {
+                    RecognitionDot(isActive: viewModel.isRecognizing,
+                                   isLocked: isLocked,
+                                   accessibilityText: viewModel.statusText)
+                    if statusNotice == nil {
+                        Text(statusDotLabel)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(foregroundDim)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                // 右按钮半透明胶囊（15）：高度 44，小窗按钮收窄。
+                HStack(spacing: compact ? 2 : 4) {
                     chromeButton(icon: centeredLayout ? "rectangle.split.2x1" : "text.aligncenter",
-                                 active: centeredLayout, label: "布局切换") {
+                                 active: centeredLayout, label: "布局切换",
+                                 compact: compact) {
                         withAnimation(.easeInOut(duration: 0.3)) { centeredLayout.toggle() }
                     }
                     chromeButton(icon: focusMode ? "eye.slash.fill" : "eye",
                                  active: focusMode,
-                                 label: focusMode ? "退出专注模式" : "专注模式") {
-                        withAnimation(.easeInOut(duration: 0.3)) { focusMode.toggle() }
+                                 label: focusMode ? "退出专注模式" : "专注模式",
+                                 compact: compact) {
+                        setFocusMode(!focusMode)
                     }
                     chromeButton(icon: "globe", active: false,
-                                 label: "语言模式 \(settings.languageMode.displayName)") {
+                                 label: "语言模式 \(settings.languageMode.displayName)",
+                                 compact: compact) {
                         let modes = SubtitleLanguageMode.allCases
                         if let i = modes.firstIndex(of: settings.languageMode) {
                             settings.languageMode = modes[(i + 1) % modes.count]
@@ -312,32 +420,40 @@ struct ContentView: View {
                         Image(systemName: "gearshape")
                             .font(.body.weight(.semibold))
                             .foregroundColor(foreground)
-                            .frame(width: size.width < 560 ? 38 : 44, height: 40)
+                            .frame(width: compact ? 34 : 40, height: 36)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("设置")
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.horizontal, compact ? 6 : 8)
+                .frame(height: 44)
                 .background(Capsule().fill(.ultraThinMaterial)
                     .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
-                // 专注模式顶栏保持可点（退出入口），不淡出。
-                .opacity(1)
             }
             Spacer()
         }
-        .padding(.horizontal, size.width < 560 ? 14 : 28)
+        .padding(.horizontal, compact ? 14 : 28)
         .padding(.top, 18)
+        // 专注模式 chrome 3s 淡出、点屏只切换显隐（11/21）；淡出后不拦截点按，
+        // 点按落到主布局切换 chrome，退出专注只走眼睛按钮（见 onTapGesture）。
+        .opacity(chromeVisible ? 1 : 0)
+        .allowsHitTesting(chromeVisible)
+        .animation(.easeInOut(duration: 0.4), value: chromeVisible)
     }
 
     private func chromeButton(icon: String, active: Bool, label: String,
+                              compact: Bool = false,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
                 .foregroundColor(active ? accentOnBackground : foreground)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(foreground.opacity(active ? 0.18 : 0)))
+                .frame(width: compact ? 34 : 40, height: 36)
+                // 选中态（7）：主题色图标 + 主题色半透明底座。
+                .background(Circle().fill(active ? accentSelectedFill : .clear))
+                // 命中区扩到 44×44（23）：视觉尺寸不变，整块可点。
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -354,22 +470,36 @@ struct ContentView: View {
                     Label(viewModel.isRecognizing ? "暂停" : "开始",
                           systemImage: viewModel.isRecognizing ? "pause.fill" : "play.fill")
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(foreground)
+                        // 开始态（7）：主题色渐变 + 白字，与菜单内开始按钮一致；
+                        // 暂停态保留半透明胶囊，不抢字幕。
+                        .foregroundColor(viewModel.isRecognizing
+                                         ? foreground : .white)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 11)
-                        .background(Capsule().fill(.ultraThinMaterial)
-                            .overlay(Capsule().strokeBorder(
-                                chipStroke, lineWidth: 1)))
+                        .background {
+                            if viewModel.isRecognizing {
+                                Capsule().fill(.ultraThinMaterial)
+                                    .overlay(Capsule().strokeBorder(
+                                        chipStroke, lineWidth: 1))
+                            } else {
+                                Capsule().fill(startButtonGradient)
+                                    .overlay(Capsule().strokeBorder(
+                                        foreground.opacity(0.28),
+                                        lineWidth: 1))
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(viewModel.isRecognizing ? "停止识别" : "开始识别")
-                .opacity(focusMode ? 0 : 1)
-                .allowsHitTesting(!focusMode)
+                // 与顶栏 chrome 同步淡出/复显（11）。
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
+                .animation(.easeInOut(duration: 0.4), value: chromeVisible)
             }
         }
         .padding(.horizontal, size.width < 560 ? 14 : 28)
-        .padding(.bottom, menuVisible ? (size.width < 820 ? 302 : 238) : 26)
-        .animation(.easeInOut(duration: 0.25), value: menuVisible)
+        // 菜单可见时本按钮不渲染（1），底部间距固定即可。
+        .padding(.bottom, 26)
     }
 
     private func portraitLayout(size: CGSize) -> some View {
@@ -470,8 +600,10 @@ struct ContentView: View {
         if viewModel.libraryKind != nil || viewModel.contentTitle != nil {
             HStack(spacing: 8) {
                 if let libraryKind = viewModel.libraryKind {
+                    // 类型 chip 用库语义色（14）。
                     tagChip(icon: libraryTagIcon,
-                            text: libraryTagText(libraryKind))
+                            text: libraryTagText(libraryKind),
+                            tint: VicePalette.libraryColor(libraryKind))
                 }
                 if let title = viewModel.contentTitle, !title.isEmpty {
                     tagChip(icon: contentTagIcon, text: title)
@@ -484,8 +616,13 @@ struct ContentView: View {
         }
     }
 
-    private func tagChip(icon: String, text: String) -> some View {
-        HStack(spacing: 5) {
+    /// 标签 chip；tint 非空（类型 chip，14）时底/描边用库语义色，
+    /// 深底文字同色、浅底文字保持深字保对比度（金/绿/青在浅底太淡）。
+    private func tagChip(icon: String, text: String,
+                         tint: Color? = nil) -> some View {
+        let textColor: Color = (tint != nil && !isLightBackground)
+            ? tint! : foreground
+        return HStack(spacing: 5) {
             Image(systemName: icon)
                 .font(.caption2.weight(.bold))
             Text(text)
@@ -493,11 +630,13 @@ struct ContentView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .foregroundColor(foreground)
+        .foregroundColor(textColor)
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(Capsule().fill(chipFill))
-        .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1))
+        .background(Capsule().fill(
+            tint?.opacity(isLightBackground ? 0.22 : 0.18) ?? chipFill))
+        .overlay(Capsule().strokeBorder(
+            tint?.opacity(0.60) ?? chipStroke, lineWidth: 1))
     }
 
     private func libraryTagText(_ kind: LibraryKind) -> String {
@@ -555,11 +694,18 @@ struct ContentView: View {
             focusMode: focusMode,
             centered: alignment == .center,
             isRecognizing: viewModel.isRecognizing,
+            // 电平只喂空态波形（10）：有当前行时恒 0，
+            // Equatable 面板不被 0.15s 电平刷新打断滚动动画。
+            inputLevel: viewModel.currentLine == nil
+                ? viewModel.inputLevel : 0,
             compactHeight: size.height < 560,
             foreground: foreground,
             isLightBackground: isLightBackground,
             isGap: viewModel.isSubtitleGap)
         .equatable()
+        // 字幕列限宽 660（3，面板内），列在可用区内按对齐摆放。
+        .frame(maxWidth: .infinity,
+               alignment: alignment == .center ? .center : .leading)
     }
 
     // MARK: - 二级菜单
@@ -610,10 +756,10 @@ struct ContentView: View {
         }
         .padding(compact ? 14 : 18)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
                 .fill(.ultraThinMaterial)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
                         .strokeBorder(chipStroke, lineWidth: 1)))
         .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
     }
@@ -680,12 +826,19 @@ struct ContentView: View {
                 .padding(.horizontal, compact ? 16 : 26)
                 .padding(.vertical, compact ? 11 : 13)
                 .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
+                        // 开始态渐变接主题色（7，浅底加深保对比）；
+                        // 停止态保留红→橙警示渐变。
                         .fill(viewModel.isRecognizing
                               ? AnyShapeStyle(LinearGradient(
                                     colors: [Color.red, VicePalette.sunsetOrange],
                                     startPoint: .leading, endPoint: .trailing))
-                              : AnyShapeStyle(VicePalette.brandGradient)))
+                              : AnyShapeStyle(startButtonGradient))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: ViceRadius.control,
+                                             style: .continuous)
+                                .strokeBorder(foreground.opacity(0.28),
+                                              lineWidth: 1)))
         }
         .buttonStyle(.plain)
     }
@@ -711,7 +864,8 @@ struct ContentView: View {
             Image(systemName: "textformat.size.smaller")
                 .foregroundColor(foregroundDim)
             Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
-                .tint(settings.accentTheme.color)
+                // 滑杆接主题色（7），浅底用压暗色保轨道对比。
+                .tint(accentOnBackground)
                 .frame(width: compact ? nil : 220)
                 .frame(maxWidth: compact ? .infinity : nil)
             Image(systemName: "textformat.size.larger")
@@ -730,7 +884,19 @@ struct ContentView: View {
             }
         }
         .pickerStyle(.segmented)
+        // 分段选中态接主题色（7），浅底用压暗色。
+        .tint(accentOnBackground)
         .frame(width: width)
+    }
+
+    /// 色板勾色按色板亮度深浅选（13）：亮色板（青/橙）深勾、
+    /// 深色板（粉/紫）白勾，避免白勾在亮色上看不清。
+    private func swatchCheckmarkColor(for theme: AccentTheme) -> Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(theme.color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return luminance > 0.55
+            ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white
     }
 
     private func themeCircles(diameter: CGFloat) -> some View {
@@ -742,18 +908,31 @@ struct ContentView: View {
                     Circle()
                         .fill(theme.color)
                         .frame(width: diameter, height: diameter)
+                        // 选中态（7）：前景色粗描边（与色板本身拉开，
+                        // 浅/深底都可见）+ 微放大 + 压暗主题色投影。
                         .overlay(
                             Circle().strokeBorder(
                                 foreground.opacity(
                                     settings.accentTheme == theme ? 0.95 : 0.3),
-                                lineWidth: 2))
+                                lineWidth: settings.accentTheme == theme
+                                    ? 2.5 : 1))
                         .overlay {
                             if settings.accentTheme == theme {
                                 Image(systemName: "checkmark")
                                     .font(.caption.bold())
-                                    .foregroundColor(.white)
+                                    .foregroundColor(
+                                        swatchCheckmarkColor(for: theme))
                             }
                         }
+                        .scaleEffect(settings.accentTheme == theme
+                                     ? 1.08 : 1)
+                        .shadow(
+                            color: settings.accentTheme == theme
+                                ? ViceColorContrast.darkened(theme.color,
+                                           maxLuminance: 0.14)
+                                    .opacity(0.45)
+                                : .clear,
+                            radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("主题色 \(theme.displayName)")
@@ -774,7 +953,7 @@ struct ContentView: View {
             .foregroundColor(foreground)
             .frame(width: 62, height: 52)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
                     .fill(chipFill)
             )
         }
@@ -823,8 +1002,8 @@ struct ContentView: View {
 private struct ImmersiveBackgroundView: View, Equatable {
     let colors: [Color]
     let focusMode: Bool
-    /// 浅底（白/黄/橙图标底色）不压黑罩，保底色原貌与深字对比度；
-    /// 深底轻压黑加深，白字更稳。
+    /// 浅底轻压黑 0.08（6）收一点刺眼、保深字对比度；
+    /// 深底压黑 0.16 加深，白字更稳。
     let isLight: Bool
 
     var body: some View {
@@ -832,9 +1011,7 @@ private struct ImmersiveBackgroundView: View, Equatable {
             LinearGradient(colors: colors,
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if !focusMode {
-                if !isLight {
-                    Color.black.opacity(0.16)
-                }
+                Color.black.opacity(isLight ? 0.08 : 0.16)
                 RadialGradient(
                     colors: [Color.white.opacity(isLight ? 0.20 : 0.14), .clear],
                     center: .topLeading, startRadius: 0, endRadius: 640)
@@ -857,6 +1034,8 @@ private struct SubtitlePanelView: View, Equatable {
     let focusMode: Bool
     let centered: Bool
     let isRecognizing: Bool
+    /// 空态波形电平（10）；有当前行时父视图恒传 0 保 Equatable。
+    let inputLevel: Float
     let compactHeight: Bool
     /// 正文色（浅底深字/深底白字，由父视图按背景底色算好）。
     let foreground: Color
@@ -866,23 +1045,45 @@ private struct SubtitlePanelView: View, Equatable {
 
     private var alignment: HorizontalAlignment { centered ? .center : .leading }
 
+    /// 前后槽固定高度防跳、防裁切（4/18）：前后行每语统一限 1 行，
+    /// 双语=中文一行+英文一行，单语=该语言一行；槽高按此留足，
+    /// 空槽与有行同高，行切换布局不跳。
+    private var sideSlotHeight: CGFloat {
+        switch languageMode {
+        case .bilingual: return CGFloat(fontSize * 1.90 + 8)
+        case .chineseOnly: return CGFloat(fontSize * 1.20 + 4)
+        case .englishOnly: return CGFloat(fontSize * 0.90 + 4)
+        }
+    }
+
     var body: some View {
         VStack(alignment: alignment, spacing: compactHeight ? 14 : 24) {
             if !focusMode, let speaker, !speaker.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.wave.2.fill").font(.caption)
+                // 说话人（17）：无底、细描边、图标与文字小一号并加字距，
+                // 不抢当前行视觉权重。
+                HStack(spacing: 5) {
+                    Image(systemName: "person.wave.2.fill")
+                        .font(.caption2)
                     if let zh = SpeakerNames.chineseName(for: speaker) {
-                        Text(zh).font(.subheadline.weight(.bold))
-                        Text(speaker).font(.caption.weight(.semibold)).opacity(0.8)
+                        Text(zh)
+                            .font(.footnote.weight(.semibold))
+                            .tracking(0.6)
+                        Text(speaker)
+                            .font(.caption2.weight(.medium))
+                            .tracking(0.6)
+                            .opacity(0.75)
                     } else {
-                        Text(speaker).font(.subheadline.weight(.bold))
+                        Text(speaker)
+                            .font(.footnote.weight(.semibold))
+                            .tracking(0.6)
                     }
                 }
                 .foregroundColor(foreground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(foreground.opacity(
-                    isLightBackground ? 0.10 : 0.20)))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .overlay(Capsule().strokeBorder(
+                    foreground.opacity(0.35), lineWidth: 0.75))
                 .opacity(isGap ? 0.55 : 1)
                 .transition(.opacity)
             }
@@ -895,10 +1096,11 @@ private struct SubtitlePanelView: View, Equatable {
                             .id(previousLine.id)
                             .transition(.opacity)
                     } else {
-                        Color.clear.frame(height: fontSize * 1.15)
+                        Color.clear.frame(height: sideSlotHeight)
                     }
                 }
-                .frame(minHeight: fontSize * 1.15, alignment: .bottom)
+                .frame(height: sideSlotHeight, alignment: .bottom)
+                .clipped()
             }
 
             if let currentLine {
@@ -914,6 +1116,9 @@ private struct SubtitlePanelView: View, Equatable {
                     Image(systemName: isRecognizing ? "ear" : "radio")
                         .font(.system(size: compactHeight ? 32 : 44, weight: .light))
                         .foregroundColor(foreground.opacity(0.9))
+                    if isRecognizing {
+                        inputWaveform
+                    }
                     Text(isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
                         .font(.system(size: fontSize * 0.9, weight: .bold))
                         .foregroundColor(foreground)
@@ -933,12 +1138,16 @@ private struct SubtitlePanelView: View, Equatable {
                             .id(nextLine.id)
                             .transition(.opacity)
                     } else {
-                        Color.clear.frame(height: fontSize * 1.15)
+                        Color.clear.frame(height: sideSlotHeight)
                     }
                 }
-                .frame(minHeight: fontSize * 1.15, alignment: .top)
+                .frame(height: sideSlotHeight, alignment: .top)
+                .clipped()
             }
         }
+        // 字幕列限宽 660（3）：大屏行长不拉满，阅读视线不横扫。
+        .frame(maxWidth: 660,
+               alignment: centered ? .center : .leading)
         // 弹簧滚动：新行从下方滑入、旧行上移淡出，不硬切。
         .animation(.spring(response: 0.48, dampingFraction: 0.92),
                    value: currentLine?.id)
@@ -946,15 +1155,38 @@ private struct SubtitlePanelView: View, Equatable {
         .animation(.easeInOut(duration: 0.3), value: fontSize)
     }
 
+    /// 空态耳朵下 5 根电平波形（10）：高度随 inputLevel，
+    /// 中间最高向两侧递减；容器定高，电平变化不推挤下方文字。
+    private var inputWaveform: some View {
+        let level = min(max(Double(inputLevel), 0), 1)
+        let multipliers: [Double] = [0.45, 0.75, 1.0, 0.75, 0.45]
+        return HStack(alignment: .center, spacing: 6) {
+            ForEach(0..<5, id: \.self) { index in
+                Capsule()
+                    .fill(foreground.opacity(0.45 + 0.45 * level))
+                    .frame(width: 5,
+                           height: CGFloat(4 + 24 * level * multipliers[index]))
+            }
+        }
+        .frame(height: 32)
+        .animation(.easeOut(duration: 0.15), value: inputLevel)
+        .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private func subtitleText(for line: SubtitleLine, isCurrent: Bool) -> some View {
         let scale: Double = isCurrent ? 1.0 : 0.62
+        // 前后行配合固定槽高（4/18）：各语言模式统一限 1 行。
+        let sideLineLimit = 1
         let textAlignment: TextAlignment = centered ? .center : .leading
         VStack(alignment: alignment, spacing: isCurrent ? 8 : 4) {
             if languageMode != .englishOnly, !line.textZH.isEmpty {
                 Text(line.textZH)
                     .font(.system(size: fontSize * 1.10 * scale,
                                   weight: isCurrent ? .bold : .regular))
+                    // 当前行最多 4 行、放不下缩到 0.8（5）。
+                    .lineLimit(isCurrent ? 4 : sideLineLimit)
+                    .minimumScaleFactor(isCurrent ? 0.8 : 1)
                     .lineSpacing(fontSize * scale * 0.20)
                     .multilineTextAlignment(textAlignment)
                     .foregroundColor(foreground)
@@ -966,13 +1198,18 @@ private struct SubtitlePanelView: View, Equatable {
                     .font(.system(size: fontSize * 0.82 * scale,
                                   weight: isCurrent ? .semibold : .regular,
                                   design: .rounded))
+                    // 双语当前行英文限 2 行（22），纯英文仍 4 行；
+                    // 前后行统一 1 行（18）。
+                    .lineLimit(isCurrent
+                               ? (languageMode == .bilingual ? 2 : 4)
+                               : sideLineLimit)
+                    .minimumScaleFactor(isCurrent ? 0.8 : 1)
                     .lineSpacing(fontSize * scale * 0.16)
                     .multilineTextAlignment(textAlignment)
                     .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
             }
         }
         .opacity(isCurrent ? 1.0 : 0.42)
-        .lineLimit(isCurrent ? nil : 2)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }

@@ -159,8 +159,12 @@ final class AudioCapture: ObservableObject {
             // （2026-12-21 真机实测）。改 .playAndRecord+.videoChat
             // 声明通话类采集，控制中心即可选宽谱（外放识别推荐，
             // 环境声不滤除）/语音凸显。defaultToSpeaker 防输出走听筒。
+            // 只开 .allowBluetoothA2DP（蓝牙耳机/音箱作输出），不开
+            // .allowBluetooth（HFP）：后者会把蓝牙设备麦克风纳入输入
+            // 路由，可能抢走 iPad 本机麦克风（识别的是电视外放声，
+            // 蓝牙麦离电视远且音质差），还会把输出压到通话音质。
             try session.setCategory(.playAndRecord, mode: .videoChat,
-                                    options: [.defaultToSpeaker, .allowBluetooth])
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             throw AudioCaptureError.underlying("配置音频会话失败：\(error.localizedDescription)")
