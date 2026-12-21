@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 /// 2026-12-21 恢复外部文件导入：已下载的 zip 可直接选文件导入。
 struct ResourcePackView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
+    /// 已点导入、等待系统复制所选文件（asCopy 复制阶段无进度 API，
+    /// 回调前只能显示等待提示，防误以为没反应而取消/退出）。
+    @State private var awaitingImportKind: ResourcePackKind?
 
     var body: some View {
         Form {
@@ -15,7 +18,7 @@ struct ResourcePackView: View {
                 Text("基础资源包")
             } footer: {
                 Text(ResourcePackKind.base.detailText
-                     + "已有 base_packs.zip 文件时，可点「从文件导入」直接导入。")
+                     + "已有 base_packs.zip 文件时，可点「从文件导入」直接导入。⚠️ 选中文件后系统会先复制约 148MB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。")
             }
 
             Section {
@@ -26,7 +29,15 @@ struct ResourcePackView: View {
             } header: {
                 Text("警用对讲库")
             } footer: {
-                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择；若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Radio」文件夹，回到本页会自动识别导入。")
+                Text(ResourcePackKind.police.detailText + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。⚠️ 选中文件后系统会先复制约 2GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Radio」文件夹，回到本页点「扫描 Documents 并导入」。")
+            }
+
+            Section {
+                Button("扫描 Documents 并导入") {
+                    resourcePackManager.scanDocumentsForManualImport()
+                }
+            } footer: {
+                Text("把 zip 拷到「我的 iPad > Vice Radio」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「继续下载」开始解压。")
             }
 
             Section("存储") {
@@ -65,17 +76,20 @@ struct ResourcePackView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             resourcePackManager.refreshStatesFromDisk()
-            // 兜底导入通道：用户把 zip 拷进「文件 > 我的 iPad > Vice Radio」
-            // 后回到本页即自动识别（不依赖系统选择器）。
-            resourcePackManager.scanDocumentsForManualImport()
+            // 0.1.9：进页面不自动扫描/导入 Documents，防闪退循环；
+            // 兜底通道改为下方手动按钮触发。
         }
     }
 
     /// 选文件导入：由 UIKit 真正模态弹出选择器（见文件末尾 ZipImportPicker）。
     private func startImport(kind: ResourcePackKind) {
-        ZipImportPicker.present(kind: kind) { url in
+        awaitingImportKind = kind
+        ZipImportPicker.present(kind: kind, onPick: { url in
+            awaitingImportKind = nil
             resourcePackManager.importPack(kind, from: url)
-        }
+        }, onCancel: {
+            awaitingImportKind = nil
+        })
     }
 
     @ViewBuilder
@@ -120,6 +134,18 @@ struct ResourcePackView: View {
                     .tint(VicePalette.neonPink)
             default:
                 EmptyView()
+            }
+
+            // 系统复制所选文件阶段（asCopy）：无进度可报，显示等待提示。
+            if awaitingImportKind == kind {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(kind == .police
+                         ? "等待系统复制所选文件（约 2GB，可能需要数十秒），请不要取消或退出…"
+                         : "等待系统复制所选文件（约 148MB，可能需要数十秒），请不要取消或退出…")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.orange)
+                }
             }
 
             // 下载/导入速度 + 剩余时间（V4，导入复用同一信息行）。
@@ -279,19 +305,24 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
 
     private let kind: ResourcePackKind
     private let onPick: (URL) -> Void
+    private let onCancel: () -> Void
 
-    private init(kind: ResourcePackKind, onPick: @escaping (URL) -> Void) {
+    private init(kind: ResourcePackKind, onPick: @escaping (URL) -> Void,
+                 onCancel: @escaping () -> Void) {
         self.kind = kind
         self.onPick = onPick
+        self.onCancel = onCancel
     }
 
-    static func present(kind: ResourcePackKind, onPick: @escaping (URL) -> Void) {
+    static func present(kind: ResourcePackKind, onPick: @escaping (URL) -> Void,
+                        onCancel: @escaping () -> Void = {}) {
         guard active == nil else {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 文件选择器已在展示，忽略重复点击")
+            onCancel()
             return
         }
-        let picker = ZipImportPicker(kind: kind, onPick: onPick)
+        let picker = ZipImportPicker(kind: kind, onPick: onPick, onCancel: onCancel)
         active = picker
         picker.start()
     }
