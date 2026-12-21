@@ -109,7 +109,8 @@ enum RecognitionError: LocalizedError {
 ///   把 PCM 拷入 SPSC 环形缓冲，匹配计算在 worker 线程 step。
 ///   feed 是单生产者：同一时刻只能有一个采集源在喂。
 /// - `onMatch` 可在任意队列回调，上层负责切回主线程更新 UI。
-/// - `prepare/start/stop` 在主线程调用。
+/// - `start/stop` 在主线程调用；`prepare` 可在后台队列调用
+///   （警用库挂载耗时，勿堵主线程），完成后再回主线程 start。
 protocol RecognitionEngine: AnyObject {
     /// 引擎是否已加载指纹库、可开始识别。
     var isReady: Bool { get }

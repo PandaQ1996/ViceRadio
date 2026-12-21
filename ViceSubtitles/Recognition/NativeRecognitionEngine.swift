@@ -8,14 +8,12 @@ import Foundation
 /// - prepare()（主线程）：在 Documents/ResourcePacks/base/ 下递归定位
 ///   radio/music/npc 三库（层级容错，见 AppPaths.locateBasePacks），
 ///   逐库打开 fp_index.bin + 读 subtitles.sqlite 的 durations 喂索引，
-///   建 session（22050 Hz 单声道）-> configure(minVotes=9, margin=1.55)
+///   建 session（22050 Hz 单声道）-> configure（见下方调参注释）
 ///   -> configureAdvanced(极限高敏/自动多麦) -> 挂 npc conversations.bin。
-///   资源包缺失时抛错明确提示先下载，不崩溃。
+///   资源包缺失时抛错明确提示先下载，不崩溃。prepare 可后台调用。
 /// - feed()（音频采集队列，单生产者）：PCM 直推引擎 SPSC ring，非阻塞。
-/// - worker 队列定时 step（420ms，极限高敏节拍；上游警用 250/极限 420/
-///   否则 500）：快照 LOCKED 且有轨号时映射成 RecognitionMatch 回调。
-///   非 LOCKED 不发事件（与上游 UI 一致：未锁定不显示字幕）；
-///   位置插值/单调钳位一期不做，靠 420ms 节拍刷新，真机再评估。
+/// - worker 队列定时 step（250ms）：快照 LOCKED 且有轨号时映射成
+///   RecognitionMatch 回调。非 LOCKED 不发事件（上层保留上一行）。
 /// - stop()：停 worker 定时器并等当前 step 跑完，reset 引擎状态；
 ///   索引/session 保留，可再次 start。销毁顺序：上层先停采集（feed），
 ///   再 stop 本引擎，最后释放。
@@ -39,7 +37,10 @@ final class NativeRecognitionEngine: RecognitionEngine {
     /// 引擎内部重采样到 11025 Hz 做指纹匹配。
     private static let inputSampleRate = 22050
     private static let inputChannels = 1
-    /// step 节拍：极限高敏 420ms（上游节拍，落在 250-500ms 区间）。
+    /// step 节拍 250ms。2026-12-21 真机日志（16273 步）：匹配耗时
+    /// 中位 114.5ms、p90 142.4ms，250ms 节拍下 worker 占用约半，
+    /// 步进不是瓶颈；再加密只会叠 CPU/发热并触发引擎 throttle 降级。
+    /// 识别慢主因是切台后重新 discovery 的票数门槛与电平偏低（见下）。
     private static let stepInterval: TimeInterval = 0.25
 
     private var indices: [VSFingerprintIndex] = []
@@ -104,15 +105,21 @@ final class NativeRecognitionEngine: RecognitionEngine {
             inputSampleRate: Self.inputSampleRate,
             channels: Self.inputChannels
         )
-        // V4 提高锁定门槛：上游 minVotes=9/margin=1.55 会把资源包里
-        // 没有的歌硬锁到同名/相近歌（如 BABY、Dance With Me 误认）。
-        // minVotes=14、margin=1.8，低置信宁可未识别不硬认；
-        // coast=12s、silenceDb=-70、micGain=2.5 沿用上游默认。
+        // 调参（2026-12-21 真机日志 16273 步）：LOCKED 4485 / LOST 10946，
+        // 电平中位 -25.1dB 偏低，锁定票数中位仅 5（靠 continuation/coast
+        // 维持），说明 minVotes=14 的 normal discovery 门槛过严——切台后
+        // 长时间 LOST、重锁慢。但上游 9/1.55 又会把包里没有的歌硬锁到
+        // 同名/相近歌（BABY、Dance With Me 误认，V4 教训）。
+        // 取中间值 minVotes=11、margin=1.65：discovery 更易过，
+        // margin 仍高于上游防硬认；noisy(>=7 票 2 倍)/low-vote rescue
+        // 路径不变。micGain 2.5->3.5（约 +2.9dB）补偿 -25dB 低电平，
+        // 极限高敏的软 AGC 兜底防削波。coast/silenceDb 沿用上游。
+        // 若真机出现误认回升，先把 margin 往 1.75 回调，不要先加票数。
         session.configure(
             withSilenceDb: -70,
-            minVotes: 14,
-            margin: 1.8,
-            micGain: 2.5,
+            minVotes: 11,
+            margin: 1.65,
+            micGain: 3.5,
             broadcastCoastSeconds: 12.0
         )
         session.configureAdvanced(with: .extreme, micPolicy: .autoAdaptive)
@@ -129,7 +136,11 @@ final class NativeRecognitionEngine: RecognitionEngine {
             lastWarning = "npc 包内未找到 conversations.bin，NPC 对话上下文未启用（不影响基础识别）。"
         }
 
-        // 警用对讲（二期）：开关开启且包已下载才 attach；失败降级不影响基础识别。
+        // 警用对讲：开关开启且包已下载才 attach；失败降级不影响基础识别。
+        // 挂载开销在 prepare（后台队列）：durations 全量扫描 + 索引 mmap；
+        // 每 step 警用匹配与基础匹配在引擎 WorkerPool 并行，日志实测
+        // 挂载前后匹配中位 115.0->113.7ms，无可测增量，不做逐 step 开关
+        // （桥约束 setPoliceEnabled 不得与 step 并发）。
         // 识别源选「基础资源包」时不挂载警用库（省内存/算力）；
         // 选「警用无线电」但未开启/未下载时明确警告。
         activeLibraryOrder = Self.libraryOrder
@@ -183,7 +194,7 @@ final class NativeRecognitionEngine: RecognitionEngine {
         timer.schedule(
             deadline: .now() + Self.stepInterval,
             repeating: Self.stepInterval,
-            leeway: .milliseconds(50)
+            leeway: .milliseconds(20)
         )
         timer.setEventHandler { [weak self] in
             self?.performStep()
