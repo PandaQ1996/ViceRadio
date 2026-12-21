@@ -42,7 +42,7 @@ struct DiagnosticsView: View {
         .sheet(isPresented: $showMailComposer) {
             MailComposerView(
                 recipient: "pandaq@muse.ai",
-                subject: "Vice Radio 问题反馈",
+                subject: "Vice Video 问题反馈",
                 body: log.feedbackMailBody(symptom: symptom),
                 attachmentURL: log.exportFileURL())
         }

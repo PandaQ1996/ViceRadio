@@ -370,7 +370,7 @@ struct ContentView: View {
                     Image(systemName: "waveform")
                         .font(.subheadline.weight(.bold))
                     if !compact {
-                        Text("Vice Radio")
+                        Text("Vice Video")
                             .font(.subheadline.weight(.bold))
                             .tracking(0.5)
                             .lineLimit(1)

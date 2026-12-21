@@ -16,7 +16,7 @@ struct OnboardingView: View {
 
     private let pages: [Page] = [
         Page(icon: "radio.fill",
-             title: "欢迎来到 Vice Radio",
+             title: "欢迎来到 Vice Video",
              body: "把 iPad 放在电视或音箱旁，它会聆听 GTA6 的外放声音，认出当前电台、歌曲、广告与警察对讲，同步显示双语字幕。音频只在本机处理，不会上传。"),
         Page(icon: "shippingbox.fill",
              title: "先下载基础资源包",
@@ -50,7 +50,7 @@ struct OnboardingView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "waveform")
                             .font(.subheadline.weight(.bold))
-                        Text("Vice Radio")
+                        Text("Vice Video")
                             .font(.subheadline.weight(.bold))
                     }
                     .foregroundColor(.white.opacity(0.9))

@@ -51,7 +51,7 @@ final class DiagnosticLog: ObservableObject {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "设备=\(UIDevice.current.model) (\(machine)) "
             + "系统=\(UIDevice.current.systemName) \(UIDevice.current.systemVersion) "
-            + "Vice Radio \(version) (\(build))"
+            + "Vice Video \(version) (\(build))"
     }
     /// 最近日志行（诊断页预览，最新在最后）。
     @Published private(set) var recentLines: [String] = []
@@ -90,7 +90,7 @@ final class DiagnosticLog: ObservableObject {
     /// 「发送给Rio」反馈邮件正文：设备/系统/版本 + 用户填写的症状。
     func feedbackMailBody(symptom: String) -> String {
         """
-        Rio 你好，我在使用 Vice Radio 时遇到了问题。
+        Rio 你好，我在使用 Vice Video 时遇到了问题。
 
         【问题症状】
         \(symptom.isEmpty ? "（未填写）" : symptom)
@@ -157,7 +157,7 @@ final class DiagnosticLog: ObservableObject {
         guard let currentFileURL else { return nil }
         try? fileHandle?.synchronize()
         let exportURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ViceSubtitles-诊断日志-\(Self.fileNameFormatter.string(from: Date())).log")
+            .appendingPathComponent("ViceVideo-诊断日志-\(Self.fileNameFormatter.string(from: Date())).log")
         try? FileManager.default.removeItem(at: exportURL)
         do {
             try FileManager.default.copyItem(at: currentFileURL, to: exportURL)

@@ -681,7 +681,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
     // MARK: - Documents 免选择器导入（兜底通道）
 
     /// 不依赖系统文件选择器的导入通道：在「文件」App 里把 zip 拷进
-    /// 「我的 iPad > Vice Radio」（本 App 的 Documents，Info.plist 已开
+    /// 「我的 iPad > Vice Video」（本 App 的 Documents，Info.plist 已开
     /// UIFileSharingEnabled），回到资源包页自动识别并导入。
     /// 用于真机选择器选中文件后 didPick 永不回调的兜底（iPadOS 16.6 +
     /// 巨魔安装下，open-in-place 的安全作用域授权未交还；改 asCopy=true

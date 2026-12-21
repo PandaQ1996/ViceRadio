@@ -49,12 +49,12 @@ targets:
     info:
       path: ViceSubtitles/Info.plist
       properties:
-        CFBundleDisplayName: Vice Radio
-        CFBundleName: ViceSubtitles
-        CFBundleShortVersionString: "0.1.15"
-        CFBundleVersion: "16"
+        CFBundleDisplayName: Vice Video
+        CFBundleName: Vice Video
+        CFBundleShortVersionString: "0.1.16"
+        CFBundleVersion: "17"
         # 麦克风用途说明（中文，系统权限弹窗展示）
-        NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
+        NSMicrophoneUsageDescription: Vice Video 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # 后台音频：切到后台/锁屏时继续采集麦克风识别
         UIBackgroundModes:
           - audio
@@ -71,7 +71,7 @@ targets:
         UIRequiresFullScreen: false
         # 文件导入相关（0.1.8 起）：
         # - UIFileSharingEnabled：本 App 的 Documents 出现在「文件」App
-        #   （我的 iPad > Vice Radio），用户可把 zip 直接拷进去，资源包页
+        #   （我的 iPad > Vice Video），用户可把 zip 直接拷进去，资源包页
         #   会自动识别导入（不依赖系统文件选择器，作为选择器的兜底通道）。
         # - LSSupportsOpeningDocumentsInPlace：本 App 支持原地打开外部文稿，
         #   是 open-in-place 模式的前提声明（此前缺失）。
@@ -80,6 +80,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pandaq.vicesubtitles
+        # 用户可见名称由 CFBundleDisplayName / CFBundleName 统一为 Vice Video；
+        # PRODUCT_NAME 暂保持 ViceSubtitles（改它会动到 workflow 的 .app 路径与
+        # 产物名，fine-grained PAT 无 Workflows 权限推不上去），IPA 资产在
+        # 发布时重命名为 ViceVideo-unsigned-*.ipa。
         PRODUCT_NAME: ViceSubtitles
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

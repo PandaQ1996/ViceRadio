@@ -44,7 +44,7 @@ struct ResourcePackView: View {
                 infoCard(ResourcePackKind.police.detailText
                          + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。")
                 warningGroup(
-                    "选中文件后系统会先复制约 2GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Radio」文件夹，回到本页点「扫描 Documents 并导入」。")
+                    "选中文件后系统会先复制约 2GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Video」文件夹，回到本页点「扫描 Documents 并导入」。")
             } header: {
                 Text("警用对讲库")
             }
@@ -53,7 +53,7 @@ struct ResourcePackView: View {
                 Button("扫描 Documents 并导入") {
                     resourcePackManager.scanDocumentsForManualImport()
                 }
-                infoCard("把 zip 拷到「我的 iPad > Vice Radio」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「开始解压」。")
+                infoCard("把 zip 拷到「我的 iPad > Vice Video」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「开始解压」。")
             }
 
             Section("存储") {
