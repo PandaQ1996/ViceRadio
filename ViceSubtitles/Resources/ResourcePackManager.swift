@@ -358,10 +358,10 @@ final class ResourcePackManager: NSObject, ObservableObject {
     override init() {
         policePackEnabled = UserDefaults.standard.bool(forKey: Self.policeEnabledKey)
         super.init()
-        // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.6 数据流
+        // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.6(7)：data task 直写 App 容器 partial，"
+            "资源包模块 0.1.7(8)：data task 直写 App 容器 partial，选择器 UIKit 模态，"
             + "不使用系统 downloadTask 临时文件；旧保存路径代码已移除")
         refreshStatesFromDisk()
         // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
@@ -765,7 +765,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             url: ResourcePackConfig.url(for: kind),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 120)
-        request.setValue("ViceRadio/0.1.6", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.1.7", forHTTPHeaderField: "User-Agent")
         // 防代理 gzip 重编码导致落盘字节数与 expectedBytes 不符。
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if existing > 0 {
