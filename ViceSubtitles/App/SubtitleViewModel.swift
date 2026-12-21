@@ -43,6 +43,9 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var libraryKind: LibraryKind?
     /// 警察对讲当前机构（地点关键词命中切换，未命中粘性保留，默认 VCPD）。
     @Published private(set) var policeAgency: PoliceAgency = .viceCity
+    /// 警用对讲历史（0.1.17 可滚动历史）：不含当前句，按时间正序，最多保留
+    /// 最近 30 条已播报的警用字幕；警用界面可上下滚动翻看更早的句子。
+    @Published private(set) var policeHistory: [SubtitleLine] = []
     @Published private(set) var inputLevel: Float = 0
     @Published private(set) var subtitleDatabaseReady = false
     /// 最近一次引擎诊断快照（诊断页实时分数/状态）。
@@ -215,6 +218,9 @@ final class SubtitleViewModel: ObservableObject {
         lastRadioStationZH = nil
         isAdBreak = false
         policeLineHistory.removeAll()
+        policeHistory = []
+        policeMatchCache.removeAll()
+        lastPoliceMatchAt = nil
         cachedInfoKey = nil
         cachedInfo = nil
         diagnosticLog.log("ENGINE", "识别已停止")
@@ -275,6 +281,13 @@ final class SubtitleViewModel: ObservableObject {
     /// 没有前后行。这里保留最近几条已确认的警用播报，用来补「上一句」弱化行；
     /// 电台/歌曲或停止识别即清空，不跨会话串台。
     private var policeLineHistory: [(trackN: Int, line: SubtitleLine)] = []
+    /// 警用每 cue 匹配缓存（0.1.17）：同一 cue 每 step/每次重绘不重复匹配。
+    private struct PoliceCueResult { let hit: PoliceAgency.Hit? }
+    private var policeMatchCache: [Int64: PoliceCueResult] = [:]
+    /// 最近一次警用地名命中时刻（粘性 90s 衰减计时起点）。
+    private var lastPoliceMatchAt: Date?
+    /// 警用机构粘性衰减阈值（秒）。
+    private static let policeStickyTimeout: TimeInterval = 90
     /// 上次已显示的轨键（库:轨）：判断是否切歌/切轨。
     private var lastDisplayedTrackKey: String?
     /// trackInfo 单轨缓存：同一轨每 step（250ms）重复查 SQL 无意义。
@@ -308,6 +321,16 @@ final class SubtitleViewModel: ObservableObject {
                         self.diagnosticLog.log(
                             "MATCH", "歌曲未映射且暂挂超时，清除电台显示")
                     }
+                }
+                // 警用粘性衰减（0.1.17）：90s 无任何地名证据就回落默认 VCPD，
+                // 避免跨区或关电台后旧机构一直挂着。
+                if self.libraryKind == .police,
+                   self.policeAgency != .viceCity,
+                   let last = self.lastPoliceMatchAt,
+                   Date().timeIntervalSince(last) > Self.policeStickyTimeout {
+                    self.policeAgency = .viceCity
+                    self.lastPoliceMatchAt = nil
+                    self.diagnosticLog.log("POLICE", "粘性衰减：90s 无地名证据，回落默认 罪恶城警局")
                 }
                 // 间歇判定：已有字幕且 >2.5s 无新匹配 → 弱化保持上一句，
                 // 不切回聆听提示；匹配恢复时 handleMatch 清除。
@@ -460,10 +483,14 @@ final class SubtitleViewModel: ObservableObject {
         lastDisplayedTrackKey = infoKey ?? lastDisplayedTrackKey
         // 广告弱提示（0.1.13）：只在值变化时写，避免每 step 触发多余刷新。
         if isAdBreak != isAdvert { isAdBreak = isAdvert }
-        // 离开警用（电台/歌曲/NPC 任一确认）就清掉警用历史，避免下次进警用
-        // 时把上一次会话的旧播报当「上一句」显示。
-        if match.library != .police, !policeLineHistory.isEmpty {
-            policeLineHistory.removeAll()
+        // 离开警用（电台/歌曲/NPC 任一确认）就清掉警用历史与机构粘性，
+        // 避免下次进警用时把上次会话的旧播报/旧机构带进来。
+        if match.library != .police {
+            if !policeLineHistory.isEmpty { policeLineHistory.removeAll() }
+            if !policeHistory.isEmpty { policeHistory = [] }
+            if !policeMatchCache.isEmpty { policeMatchCache.removeAll() }
+            lastPoliceMatchAt = nil
+            if policeAgency != .viceCity { policeAgency = .viceCity }
         }
         if match.library == .music, displayEN == nil, isTrackChange {
             // 未映射切歌且无上一电台可暂挂：清旧台，后续广告/新闻也不得复活旧台名。
@@ -537,22 +564,33 @@ final class SubtitleViewModel: ObservableObject {
             )
         }
 
-        // 警察对讲：当前行地点关键词 → 切换警徽机构；
-        // 当前行未命中时看前后行（调度常先报地点再报案情），
-        // 都未命中保留上一个机构，不闪回默认。
+        // 警察对讲机构判定（0.1.17 词表 v3）：只看当前行，英文 src 优先、
+        // 中文兜底；每 cue 结果缓存，多次 step 不重复匹配。未命中/冲突/
+        // All-units 模板保持原机构粘性（90s 定时器衰减回落默认）。
         if match.library == .police {
-            let candidates = [current] + lines
-            for line in candidates.compactMap({ $0 }) {
-                if let agency = PoliceAgency.match(
-                    textEN: line.textEN, textZH: line.textZH) {
-                    if agency != policeAgency {
-                        policeAgency = agency
+            if let current {
+                let result: PoliceCueResult
+                if let cached = policeMatchCache[current.id] {
+                    result = cached
+                } else {
+                    let hit = PoliceAgency.matchDetail(
+                        textEN: current.textEN, textZH: current.textZH)
+                    result = PoliceCueResult(hit: hit)
+                    if policeMatchCache.count > 1024 { policeMatchCache.removeAll() }
+                    policeMatchCache[current.id] = result
+                }
+                if let hit = result.hit {
+                    lastPoliceMatchAt = Date()
+                    if hit.agency != policeAgency {
+                        policeAgency = hit.agency
                         diagnosticLog.log(
-                            "POLICE", "机构切换 \(agency.nameZH)（\(agency.nameEN)）")
+                            "POLICE",
+                            "机构切换 \(hit.agency.nameZH)（\(hit.agency.nameEN)）命中=\(hit.term) 类型=\(hit.type) 优先级=\(hit.priority)")
                     }
-                    break
                 }
             }
+        } else {
+            lastPoliceMatchAt = nil
         }
 
         if current == nil, currentLine != nil {
@@ -590,17 +628,27 @@ final class SubtitleViewModel: ObservableObject {
         // 「上一句」，改用跨轨历史里最近一条播报做弱化前行；「下一句」是实时
         // 广播、库里没有可预知的内容，nextLine 保持同轨结果（通常空），
         // 下一句识别到后按与电台相同的弹簧动画滚成当前行。
-        if match.library == .police, let current, let trackN = match.trackN {
-            if policeLineHistory.last?.line.id != current.id {
-                policeLineHistory.removeAll { $0.line.id == current.id }
-                policeLineHistory.append((trackN: trackN, line: current))
-                if policeLineHistory.count > 3 {
-                    policeLineHistory.removeFirst(policeLineHistory.count - 3)
+        if match.library == .police {
+            if let current, let trackN = match.trackN {
+                if policeLineHistory.last?.line.id != current.id {
+                    policeLineHistory.removeAll { $0.line.id == current.id }
+                    policeLineHistory.append((trackN: trackN, line: current))
+                    // 0.1.17 可滚动历史：保留最近 30 条（含当前），UI 展示除当前外的历史。
+                    if policeLineHistory.count > 30 {
+                        policeLineHistory.removeFirst(policeLineHistory.count - 30)
+                    }
+                }
+                if previousLine == nil {
+                    previousLine = policeLineHistory.dropLast().last?.line
+                }
+                let hist = policeLineHistory.dropLast().map { $0.line }
+                if policeHistory.map({ $0.id }) != hist.map({ $0.id }) {
+                    policeHistory = Array(hist)
                 }
             }
-            if previousLine == nil {
-                previousLine = policeLineHistory.dropLast().last?.line
-            }
+            // 警用短暂空档（current 为空）保留历史不清空，只由离开警用/停止识别清。
+        } else if !policeHistory.isEmpty {
+            policeHistory = []
         }
     }
 

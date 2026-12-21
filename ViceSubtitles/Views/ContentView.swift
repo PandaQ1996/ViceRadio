@@ -778,6 +778,8 @@ struct ContentView: View {
             currentLine: viewModel.currentLine,
             nextLine: viewModel.nextLine,
             speaker: displaySpeaker,
+            policeMode: viewModel.libraryKind == .police,
+            policeHistory: viewModel.policeHistory,
             fontSize: effectiveFontSize(for: size),
             languageMode: settings.languageMode,
             focusMode: focusMode,
@@ -1120,6 +1122,10 @@ private struct SubtitlePanelView: View, Equatable {
     let currentLine: SubtitleLine?
     let nextLine: SubtitleLine?
     let speaker: String?
+    /// 警用模式（0.1.17）：上一句区域改为可滚动的历史列表。
+    let policeMode: Bool
+    /// 警用历史（不含当前句，时间正序）。
+    let policeHistory: [SubtitleLine]
     let fontSize: Double
     let languageMode: SubtitleLanguageMode
     let focusMode: Bool
@@ -1133,6 +1139,31 @@ private struct SubtitlePanelView: View, Equatable {
     let isLightBackground: Bool
     /// 语音间歇：当前句保持显示但弱化，不弹检测字样。
     let isGap: Bool
+
+    /// 警用历史是否贴底（用户上滑翻看更早播报时置 false，新句到达不再强拉回底）。
+    @State private var historyPinned = true
+    /// 非贴底期间有新播报到达（底部按钮改文案提示）。
+    @State private var historyHasUnread = false
+
+    /// 显式 Equatable：含 @State，合成不再可用；@State 两项不参与比较。
+    static func == (lhs: SubtitlePanelView, rhs: SubtitlePanelView) -> Bool {
+        lhs.previousLine == rhs.previousLine
+            && lhs.currentLine == rhs.currentLine
+            && lhs.nextLine == rhs.nextLine
+            && lhs.speaker == rhs.speaker
+            && lhs.policeMode == rhs.policeMode
+            && lhs.policeHistory == rhs.policeHistory
+            && lhs.fontSize == rhs.fontSize
+            && lhs.languageMode == rhs.languageMode
+            && lhs.focusMode == rhs.focusMode
+            && lhs.centered == rhs.centered
+            && lhs.isRecognizing == rhs.isRecognizing
+            && lhs.inputLevel == rhs.inputLevel
+            && lhs.compactHeight == rhs.compactHeight
+            && lhs.foreground == rhs.foreground
+            && lhs.isLightBackground == rhs.isLightBackground
+            && lhs.isGap == rhs.isGap
+    }
 
     private var alignment: HorizontalAlignment { centered ? .center : .leading }
 
@@ -1149,32 +1180,40 @@ private struct SubtitlePanelView: View, Equatable {
 
     var body: some View {
         VStack(alignment: alignment, spacing: compactHeight ? 14 : 24) {
+            // 说话人/调度员（0.1.17）：按 Muse/PandaQ 真机反馈移回面板左上角、
+            // 左对齐，不再夹在上一句与当前句之间。无 speaker 时占位不渲染。
+            if !focusMode, let speaker, !speaker.isEmpty {
+                HStack(spacing: 0) {
+                    speakerPill(speaker)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             // 前后行在小高度窗口隐藏，保当前行完整显示不裁切。
             if !focusMode, !compactHeight {
-                Group {
-                    if let previousLine {
-                        subtitleText(for: previousLine, isCurrent: false)
-                            .id(previousLine.id)
-                            .transition(.opacity)
-                    } else {
-                        Color.clear.frame(height: sideSlotHeight)
+                if policeMode {
+                    // 0.1.17 警用历史可滚动：上一句槽升级为可上下滚动的历史列表
+                    // （最近 30 条，新句到达自动贴底；可上滑翻看更早句子）。
+                    policeHistoryView
+                        .frame(height: historyHeight)
+                } else {
+                    Group {
+                        if let previousLine {
+                            subtitleText(for: previousLine, isCurrent: false)
+                                .id(previousLine.id)
+                                .transition(.opacity)
+                        } else {
+                            Color.clear.frame(height: sideSlotHeight)
+                        }
                     }
+                    .frame(height: sideSlotHeight, alignment: .bottom)
+                    .clipped()
                 }
-                .frame(height: sideSlotHeight, alignment: .bottom)
-                .clipped()
             }
 
             if let currentLine {
-                // 说话人/调度员（0.1.16）：从面板最上方挪到紧贴当前行上方
-                // （排在上一句槽之后）。原先放在首位，上一句槽为空时（警用
-                // 首句、串场空档）「调度员」胶囊会孤悬在字幕上方很远处；
-                // 现与当前行同一小组、间距 8pt，上一句存在时也贴着当前句。
-                VStack(alignment: alignment, spacing: 8) {
-                    if !focusMode, let speaker, !speaker.isEmpty {
-                        speakerPill(speaker)
-                    }
-                    subtitleText(for: currentLine, isCurrent: true)
-                }
+                subtitleText(for: currentLine, isCurrent: true)
                 .opacity(isGap ? 0.5 : 1)
                 .animation(.easeInOut(duration: 0.35), value: isGap)
                 .id(currentLine.id)
@@ -1201,7 +1240,9 @@ private struct SubtitlePanelView: View, Equatable {
                 .transition(.opacity)
             }
 
-            if !focusMode, !compactHeight {
+            // 警用实时广播没有可预知的下一条，下一句槽不占位（0.1.17），
+            // 把高度让给历史区与当前句；电台/歌曲仍保留下一句槽。
+            if !focusMode, !compactHeight, !policeMode {
                 Group {
                     if let nextLine {
                         subtitleText(for: nextLine, isCurrent: false)
@@ -1225,8 +1266,104 @@ private struct SubtitlePanelView: View, Equatable {
         .animation(.easeInOut(duration: 0.3), value: fontSize)
     }
 
-    /// 说话人/调度员胶囊（17/0.1.16 移位）：无底、细描边、图标与文字小一号
-    /// 并加字距，不抢当前行视觉权重；紧贴当前行上方显示。
+    /// 警用历史区高度：约两行弱化字幕，保证能同时看到最近两条并滚动更早的。
+    private var historyHeight: CGFloat { sideSlotHeight * 2 + 6 }
+
+    /// 警用历史滚动区（0.1.17）：按时间正序排列，默认贴底显示最近一句；
+    /// 新句到达且用户仍在底部时自动滚到底；用户上滑翻看历史后不再强拉，
+    /// 右下角给「回到底部」按钮（有新播报时提示），点按恢复自动贴底。
+    private var policeHistoryView: some View {
+        ZStack(alignment: .topTrailing) {
+            if policeHistory.isEmpty {
+                Color.clear
+            } else {
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            VStack(alignment: alignment, spacing: 10) {
+                                ForEach(policeHistory) { line in
+                                    subtitleText(for: line, isCurrent: false)
+                                        .id(line.id)
+                                }
+                                Color.clear.frame(height: 1).id("policeHistoryBottom")
+                            }
+                            .frame(maxWidth: .infinity,
+                                   alignment: centered ? .center : .leading)
+                            .padding(.vertical, 2)
+                            .padding(.trailing, 6)
+                        }
+                        // 拖动滚动即解除贴底：不拦截 ScrollView 自身滚动。
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 6)
+                                .onChanged { _ in
+                                    if historyPinned { historyPinned = false }
+                                }
+                        )
+                        .onAppear {
+                            // 等一帧布局完成再贴底，避免首次进入贴到旧高度。
+                            DispatchQueue.main.async {
+                                proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: policeHistory.last?.id) { _ in
+                            if historyPinned {
+                                withAnimation(.easeOut(duration: 0.25)) {
+                                    proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
+                                }
+                            } else if !historyHasUnread {
+                                historyHasUnread = true
+                            }
+                        }
+                        if !historyPinned {
+                            Button {
+                                historyPinned = true
+                                historyHasUnread = false
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo("policeHistoryBottom", anchor: .bottom)
+                                }
+                            } label: {
+                                Text(historyHasUnread ? "有新播报 · 回到底部" : "回到底部")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(foreground.opacity(0.9))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(
+                                        (isLightBackground ? Color.white : Color.black)
+                                            .opacity(0.42)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            if policeHistory.count >= 2, historyPinned {
+                Text("上下滑动看历史")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(foreground.opacity(0.45))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(
+                        (isLightBackground ? Color.white : Color.black).opacity(0.22)))
+                    .allowsHitTesting(false)
+            }
+        }
+        // 离开警用 / 历史清空时复位贴底状态。
+        .onChange(of: policeMode) { mode in
+            if !mode {
+                historyPinned = true
+                historyHasUnread = false
+            }
+        }
+        .onChange(of: policeHistory.isEmpty) { empty in
+            if empty {
+                historyPinned = true
+                historyHasUnread = false
+            }
+        }
+    }
+
+    /// 说话人/调度员胶囊（0.1.17）：无底、细描边、图标与文字小一号
+    /// 并加字距，不抢当前行视觉权重；放在面板左上角左对齐。
     private func speakerPill(_ speaker: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "person.wave.2.fill")
