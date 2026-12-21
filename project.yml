@@ -51,8 +51,8 @@ targets:
       properties:
         CFBundleDisplayName: Vice Radio
         CFBundleName: ViceSubtitles
-        CFBundleShortVersionString: "0.1.7"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "0.1.8"
+        CFBundleVersion: "9"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # 后台音频：切到后台/锁屏时继续采集麦克风识别
@@ -69,6 +69,14 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIRequiresFullScreen: false
+        # 文件导入相关（0.1.8 起）：
+        # - UIFileSharingEnabled：本 App 的 Documents 出现在「文件」App
+        #   （我的 iPad > Vice Radio），用户可把 zip 直接拷进去，资源包页
+        #   会自动识别导入（不依赖系统文件选择器，作为选择器的兜底通道）。
+        # - LSSupportsOpeningDocumentsInPlace：本 App 支持原地打开外部文稿，
+        #   是 open-in-place 模式的前提声明（此前缺失）。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pandaq.vicesubtitles
