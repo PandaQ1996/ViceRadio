@@ -176,8 +176,8 @@ struct StationTheme {
         ("fuck, marry, murder", "fuck-marry-murder"), ("liquid city", "liquid-city"),
         ("safe trap", "the-safe-trap"), ("sniper of la perle", "the-sniper-of-la-perle"),
         ("vault radio", "the-vault-radio"), ("vice city true stories", "vice-city-true-stories"),
-        // 官方轮盘有 Thrillbilly Mud Club Radio（0.1.14 补映射）；
-        // 台标 PNG 资源若尚未打包，StationBadge 自动走同色系字母徽章。
+        // 官方轮盘有 Thrillbilly Mud Club Radio（0.1.14 补映射，
+        // 0.1.15 补 512 透明台标 PNG：GTA Wiki Thrillbilly-GTAVI-Logo 抠底缩制）。
         ("thrillbilly", "thrillbilly-mud-club-radio"),
         ("mud club", "thrillbilly-mud-club-radio"),
         ("worldwide", "worldwide-fm"),
