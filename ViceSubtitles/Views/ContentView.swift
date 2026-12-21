@@ -27,6 +27,17 @@ struct ContentView: View {
         return .regular
     }
 
+    /// 系统状态栏占用的顶部安全区高度（0.1.14）：根视图 `.ignoresSafeArea(.all)`
+    /// 后 GeometryReader 尺寸是全屏、safeAreaInsets 不可靠，直接取当前窗口的
+    /// safeAreaInsets.top（iPad 全屏状态栏 24pt；分屏/预览取不到时为 0）。
+    private var systemTopInset: CGFloat {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        return max(0, window?.safeAreaInsets.top ?? 0)
+    }
+
     /// 字号随窗口缩放（不改用户设置，放大后自动恢复阅读偏好）。
     private func effectiveFontSize(for size: CGSize) -> Double {
         var scale: Double
@@ -53,14 +64,22 @@ struct ContentView: View {
 
     /// 电台/节目显示名：台内节目拼所属电台（卸妆 · 婀娜多“资”），
     /// 点播节目与普通电台原样。主题/logo 仍按节目英文名匹配父台标。
+    /// 警用（0.1.14）：主副两行改显示当前警徽对应机构名（中/英），
+    /// 与台标一致；「警用对讲」改由标签行 chip 标识（不再与主标题重复）。
     private var displayStationZH: String? {
-        StationNames.displaySplit(
+        if viewModel.libraryKind == .police {
+            return viewModel.policeAgency.nameZH
+        }
+        return StationNames.displaySplit(
             english: viewModel.stationNameEN,
             chinese: viewModel.stationNameZH).zh
     }
 
     private var displayStationEN: String? {
-        StationNames.displaySplit(
+        if viewModel.libraryKind == .police {
+            return viewModel.policeAgency.nameEN
+        }
+        return StationNames.displaySplit(
             english: viewModel.stationNameEN,
             chinese: viewModel.stationNameZH).en
     }
@@ -447,7 +466,10 @@ struct ContentView: View {
         }
         // 与主内容 36pt 参考线对齐（0.1.13，原 28px 左缘比内容差 8pt）。
         .padding(.horizontal, compact ? 14 : 36)
-        .padding(.top, 18)
+        // 让开系统状态栏（0.1.14）：原 18pt 让左上品牌胶囊紧贴状态栏日期/时间、
+        // 右上按钮胶囊紧贴电量/Wi-Fi；改为 状态栏安全区 + 12pt
+        // （iPad 全屏 24+12=36，胶囊 36…80），两行之间留出呼吸间距。
+        .padding(.top, systemTopInset + 12)
         // 专注模式 chrome 3s 淡出、点屏只切换显隐（11/21）；淡出后不拦截点按，
         // 点按落到主布局切换 chrome，退出专注只走眼睛按钮（见 onTapGesture）。
         .opacity(chromeVisible ? 1 : 0)
@@ -630,7 +652,10 @@ struct ContentView: View {
                     tagChip(icon: "megaphone.fill", text: "广告",
                             tint: VicePalette.sunsetOrange)
                 }
-                if let title = viewModel.contentTitle, !title.isEmpty {
+                // 警用（0.1.14）：主副标题已显示机构名，contentTitle 只是当前
+                // 播报原文，与右侧大字幕重复且被截断，不再放进标签行。
+                if let title = viewModel.contentTitle, !title.isEmpty,
+                   viewModel.libraryKind != .police {
                     tagChip(icon: contentTagIcon, text: title)
                         .frame(maxWidth: 280)
                         .layoutPriority(-1)

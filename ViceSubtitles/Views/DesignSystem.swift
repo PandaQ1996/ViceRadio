@@ -146,8 +146,8 @@ struct StationTheme {
     var logoAsset: String? = nil
     /// 背景为浅底（白/黄/橙等图标底色）时为 true，正文改深字保证对比度。
     var isLightBackground: Bool = false
-    /// 点播节目整幅方形图（非透明台标）：显示时边缘渐隐融入背景，
-    /// 与电台透明台标统一为「主体浮在背景上」，不贴硬边方块。
+    /// 点播节目整幅方形图（非透明台标）：按与徽章一致的圆角方形裁切，
+    /// 与电台透明台标统一为方形主体，不再做径向渐隐。
     var isShowArtwork: Bool = false
 
     /// 主场景正文色：浅底深字、深底白字（逐台对比度审计见 stationPalettes）。
@@ -176,82 +176,95 @@ struct StationTheme {
         ("fuck, marry, murder", "fuck-marry-murder"), ("liquid city", "liquid-city"),
         ("safe trap", "the-safe-trap"), ("sniper of la perle", "the-sniper-of-la-perle"),
         ("vault radio", "the-vault-radio"), ("vice city true stories", "vice-city-true-stories"),
+        // 官方轮盘有 Thrillbilly Mud Club Radio（0.1.14 补映射）；
+        // 台标 PNG 资源若尚未打包，StationBadge 自动走同色系字母徽章。
+        ("thrillbilly", "thrillbilly-mud-club-radio"),
+        ("mud club", "thrillbilly-mud-club-radio"),
         ("worldwide", "worldwide-fm"),
     ]
 
 
-    /// 每电台背景（0.1.11 方案 2：取游戏图标底色）。
+    /// 每电台/节目背景（0.1.14 修订：官方电台轮盘图标实测底色）。
     ///
-    /// 审计方法：StationLogos 里的台标 PNG 多为透明底抠图，游戏内
-    /// 底色不在图内；全球 FM 橙底、交响乐 FM 白底、葛洛丽亚纳黄底、
-    /// 大围栏白底为 PandaQ 给定的实测底色，其余电台按台标墨色反推
-    /// 底色明暗（深墨配浅底、亮墨/白字配深底）并取台标邻近色相，
-    /// 逐台核算正文对比度：主字 ≥6.3:1、次字（0.78 不透明）≥4.6:1
-    /// （最低为全球 FM 橙底深字，其余均 ≥10:1）。拿到游戏内电台轮盘
-    /// 截图后可逐台把推定底色换成实测底色，只改本表数值即可。
+    /// 审计方法：从 GTA Wiki 抓取 30 张 `GTAVI-Icon-RadioWheel.png`
+    /// （23 个电台 + 7 个点播节目），图标本体是带底色的整幅方图，
+    /// 直接采样上下主色作为渐变两端（数据见 radio-audit/official.json）；
+    /// 保留现有 512px 透明台标，只替换背景底色，不拿 217px 轮盘图当台标。
+    /// 官方底色里 8 个台白字/黑字对比不足 4.5:1（Circoloco、Cocoteo、
+    /// Emotion 98.3、La Ola、The Vault、Thrillbilly、Vice City FM、
+    /// Vice City True Stories），按最小修改量把亮端/暗端微调，目标主色
+    /// 对比 ≥5.2:1（正文大字 + 0.25 阴影）；其余原样用官方色。
     /// 元组第三项 = 是否浅底（true 时正文用深字，见 foreground）。
     private static let stationPalettes: [String: (Color, Color, Bool)] = [
-        // 深棕墨 + 红黄绿条 → 暖砂浅底
-        "afrobank-fm": (Color(red: 0.96, green: 0.88, blue: 0.66), Color(red: 0.93, green: 0.78, blue: 0.45), true),
-        // 自带蓝红白徽章 → 深海军蓝衬托
-        "back-country-radio": (Color(red: 0.07, green: 0.10, blue: 0.30), Color(red: 0.12, green: 0.16, blue: 0.42), false),
-        // 纯红墨 → 白底（红对白对比优于红对黑）
-        "circoloco-records-radio": (Color(red: 1.00, green: 1.00, blue: 1.00), Color(red: 1.00, green: 0.93, blue: 0.92), true),
-        // 粉白字 + 棕椰子 → 深梅棕底衬粉字
-        "cocoteo-fm": (Color(red: 0.16, green: 0.07, blue: 0.10), Color(red: 0.26, green: 0.11, blue: 0.14), false),
-        // 白字黑描边 → 深炭紫底
-        "dirty-south-classics": (Color(red: 0.10, green: 0.08, blue: 0.14), Color(red: 0.18, green: 0.13, blue: 0.20), false),
-        // 黑字 + 红心 → 暖白底
-        "emotion-98-3": (Color(red: 0.99, green: 0.95, blue: 0.94), Color(red: 0.97, green: 0.88, blue: 0.88), true),
-        // 渐变字黑描边 + 黑 FM → 淡紫白底（深底会吞黑描边/FM）
-        "flash-fm": (Color(red: 0.97, green: 0.94, blue: 1.00), Color(red: 0.92, green: 0.86, blue: 0.99), true),
-        // 葛洛丽亚纳：黄底（给定），蓝圆标在黄底上最跳
-        "gloriana-blues-radio": (Color(red: 1.00, green: 0.82, blue: 0.10), Color(red: 0.98, green: 0.72, blue: 0.06), true),
-        // 橙色蜂蜜字 → 深棕底
-        "honey-fm": (Color(red: 0.14, green: 0.07, blue: 0.02), Color(red: 0.24, green: 0.12, blue: 0.03), false),
-        // 黄字黑底纹 → 近黑暖底
-        "kaleidoscope-fm": (Color(red: 0.08, green: 0.07, blue: 0.05), Color(red: 0.16, green: 0.13, blue: 0.07), false),
-        // 蓝黄白标 → 深青蓝底（压暗避免与蓝色 L 块糊在一起）
-        "leonida-jazz-radio": (Color(red: 0.02, green: 0.08, blue: 0.18), Color(red: 0.04, green: 0.16, blue: 0.30), false),
-        // 粉字白描边 → 深靛紫底
-        "radio-la-ola": (Color(red: 0.08, green: 0.06, blue: 0.24), Color(red: 0.16, green: 0.05, blue: 0.30), false),
-        // 自带红黄绿圆徽 → 深绿黑底
-        "radio-on-u": (Color(red: 0.05, green: 0.08, blue: 0.05), Color(red: 0.10, green: 0.14, blue: 0.08), false),
-        // 大围栏：白底（给定），黑/青墨
-        "stockyard-fm": (Color(red: 1.00, green: 1.00, blue: 1.00), Color(red: 0.93, green: 0.96, blue: 0.98), true),
-        // 交响乐：白底（给定），黑字 + 酒红 FM 块
-        "symphony-fm": (Color(red: 1.00, green: 1.00, blue: 1.00), Color(red: 0.96, green: 0.94, blue: 0.95), true),
-        // 红色哥特字 → 近黑底（金属台气质，红字大字可读）
-        "the-chamber-106-6": (Color(red: 0.06, green: 0.03, blue: 0.04), Color(red: 0.12, green: 0.04, blue: 0.06), false),
-        // 整幅粉橙图（方形不透明）→ 深品红底 + 边缘渐隐融入
-        "the-vault-radio": (Color(red: 0.32, green: 0.02, blue: 0.22), Color(red: 0.45, green: 0.05, blue: 0.28), false),
-        // 蓝字 + 橙波浪 → 浅天蓝白底（深蓝底会吞蓝字）
-        "the-wipe": (Color(red: 0.94, green: 0.98, blue: 1.00), Color(red: 0.84, green: 0.93, blue: 0.99), true),
-        // 白 ROCK + 红黑三角 → 深红黑底
-        "v-rock": (Color(red: 0.09, green: 0.05, blue: 0.06), Color(red: 0.17, green: 0.07, blue: 0.08), false),
-        // 纯黄字 → 近黑底
-        "vcrr": (Color(red: 0.07, green: 0.06, blue: 0.02), Color(red: 0.14, green: 0.11, blue: 0.03), false),
-        // 彩虹渐变字 + 白 FM → 深海军蓝紫底
-        "vice-city-fm": (Color(red: 0.04, green: 0.07, blue: 0.26), Color(red: 0.14, green: 0.05, blue: 0.32), false),
+        // 官方 #E7E3D7/#E7E3D7 米白（台标棕字）→ 深字 14.3:1
+        "afrobank-fm": (Color(red: 0.906, green: 0.890, blue: 0.843), Color(red: 0.906, green: 0.890, blue: 0.843), true),
+        // 官方 #CABCA5 牛皮纸米色（旧版误用深海军蓝）→ 深字 9.8:1
+        "back-country-radio": (Color(red: 0.792, green: 0.737, blue: 0.647), Color(red: 0.792, green: 0.737, blue: 0.647), true),
+        // 官方 #FF1819 正红；微提亮到 #FF3D3E 保证深字 5.2:1（台标黑字红底）
+        "circoloco-records-radio": (Color(red: 1.000, green: 0.239, blue: 0.243), Color(red: 1.000, green: 0.239, blue: 0.243), true),
+        // 官方 #DA349E→#A3A1F3 粉紫渐变；亮端微提到 #E052AD 深字 5.2:1
+        "cocoteo-fm": (Color(red: 0.877, green: 0.323, blue: 0.677), Color(red: 0.639, green: 0.631, blue: 0.953), true),
+        // 官方 #3F3D3F 炭灰 → 白字 10.8:1
+        "dirty-south-classics": (Color(red: 0.247, green: 0.239, blue: 0.247), Color(red: 0.247, green: 0.239, blue: 0.247), false),
+        // 官方 #000000 纯黑（节目封面）→ 白字 21:1
+        "drunk-kings": (Color(red: 0.000, green: 0.000, blue: 0.000), Color(red: 0.000, green: 0.000, blue: 0.000), false),
+        // 官方 #FC7B50→#E3252F 珊瑚橙红（旧版误用近白粉）；暗端微提到 #E9575F 深字 5.2:1
+        "emotion-98-3": (Color(red: 0.988, green: 0.482, blue: 0.314), Color(red: 0.914, green: 0.341, blue: 0.373), true),
+        // 官方 #0D131B→#243C55 深蓝黑 → 白字 11.3:1
+        "final-act": (Color(red: 0.051, green: 0.075, blue: 0.106), Color(red: 0.141, green: 0.235, blue: 0.333), false),
+        // 官方 #FF5B99→#FCA650 粉橙（旧版误用淡紫白）→ 深字 6.3:1
+        "flash-fm": (Color(red: 1.000, green: 0.357, blue: 0.600), Color(red: 0.988, green: 0.651, blue: 0.314), true),
+        // 官方 #CCCBCB→#B8A0A0 灰粉 → 深字 7.5:1
+        "fuck-marry-murder": (Color(red: 0.800, green: 0.796, blue: 0.796), Color(red: 0.722, green: 0.627, blue: 0.627), true),
+        // 官方 #F2C761 金黄 → 深字 11.4:1
+        "gloriana-blues-radio": (Color(red: 0.949, green: 0.780, blue: 0.380), Color(red: 0.949, green: 0.780, blue: 0.380), true),
+        // 官方 #2D2720 暖深棕（蜜蜂橙字）→ 白字 14.8:1
+        "honey-fm": (Color(red: 0.176, green: 0.153, blue: 0.125), Color(red: 0.176, green: 0.153, blue: 0.125), false),
+        // 官方 #930AFF 亮紫（旧版误用近黑暖底）→ 白字 5.6:1
+        "kaleidoscope-fm": (Color(red: 0.576, green: 0.039, blue: 1.000), Color(red: 0.576, green: 0.039, blue: 1.000), false),
+        // 官方 #A852D7→#482C75 紫（白字手写标）；亮端压暗到 #9649C0 白字 5.2:1
+        "radio-la-ola": (Color(red: 0.590, green: 0.288, blue: 0.755), Color(red: 0.282, green: 0.173, blue: 0.459), false),
+        // 官方 #E4E4E4 浅灰白（蓝色 LJ 标，旧版误用深蓝底）→ 深字 14.4:1
+        "leonida-jazz-radio": (Color(red: 0.894, green: 0.894, blue: 0.894), Color(red: 0.894, green: 0.894, blue: 0.894), true),
+        // 官方 #C19A36 金黄（红黄绿圆徽）→ 深字 6.8:1
+        "radio-on-u": (Color(red: 0.757, green: 0.604, blue: 0.212), Color(red: 0.741, green: 0.604, blue: 0.212), true),
+        // 官方 #D0E0E4→#2CC9FD 浅蓝网格（白字 SFM，旧版误用纯白）→ 深字 9.5:1
+        "stockyard-fm": (Color(red: 0.816, green: 0.878, blue: 0.894), Color(red: 0.173, green: 0.788, blue: 0.992), true),
+        // 官方 #E1E2E2 浅灰 → 深字 14.1:1
+        "symphony-fm": (Color(red: 0.882, green: 0.886, blue: 0.886), Color(red: 0.882, green: 0.886, blue: 0.886), true),
+        // 官方 #262223 近黑暖灰（红哥特字）→ 白字 15.7:1
+        "the-chamber-106-6": (Color(red: 0.149, green: 0.133, blue: 0.137), Color(red: 0.149, green: 0.133, blue: 0.137), false),
+        // 官方 #EF7A4A→#B2D489 橙绿插画 → 深字 6.6:1
+        "the-safe-trap": (Color(red: 0.937, green: 0.478, blue: 0.290), Color(red: 0.698, green: 0.831, blue: 0.537), true),
+        // 官方 #060303 近黑（暗红封面）→ 白字 20.6:1
+        "the-sniper-of-la-perle": (Color(red: 0.024, green: 0.012, blue: 0.012), Color(red: 0.016, green: 0.012, blue: 0.012), false),
+        // 官方 #E73449→#D01D70 红品（整幅封面）；暗端微压到 #CB2E40/#CE1D6F 白字 5.2:1
+        "the-vault-radio": (Color(red: 0.797, green: 0.179, blue: 0.252), Color(red: 0.808, green: 0.113, blue: 0.435), false),
+        // 官方 #D8D8D8 浅灰（蓝字，旧版误用浅天蓝白）→ 深字 12.8:1
+        "the-wipe": (Color(red: 0.847, green: 0.847, blue: 0.847), Color(red: 0.847, green: 0.847, blue: 0.847), true),
+        // 官方 #EA5A22→#A03A0D 橙（旧版缺此台）；亮端压暗到 #BA481B 白字 5.2:1
+        "thrillbilly-mud-club-radio": (Color(red: 0.730, green: 0.281, blue: 0.106), Color(red: 0.627, green: 0.227, blue: 0.051), false),
+        // 官方 #9F222C 暗红（白 ROCK）→ 白字 7.7:1
+        "v-rock": (Color(red: 0.624, green: 0.133, blue: 0.173), Color(red: 0.624, green: 0.133, blue: 0.173), false),
+        // 官方 #AF68BA→#FD51A5 紫粉（旧版误用深海军紫）→ 深字 5.2:1
+        "vice-city-fm": (Color(red: 0.704, green: 0.440, blue: 0.744), Color(red: 0.992, green: 0.318, blue: 0.647), true),
+        // 官方 #12262D 深青黑（黄字）→ 白字 15.7:1
+        "vcrr": (Color(red: 0.071, green: 0.149, blue: 0.176), Color(red: 0.071, green: 0.149, blue: 0.176), false),
+        // 官方 #2A3030→#E2E0DC 黑白封面上暗下亮；暗端提亮到 #878A8A 深字 5.2:1
+        "vice-city-true-stories": (Color(red: 0.528, green: 0.541, blue: 0.541), Color(red: 0.886, green: 0.878, blue: 0.863), true),
+        // 官方 #223F96 宝蓝（白鹰红字）→ 白字 9.5:1
+        "wktt": (Color(red: 0.133, green: 0.247, blue: 0.588), Color(red: 0.133, green: 0.247, blue: 0.588), false),
+        // 官方 #FE5808 橙（紫标）→ 深字 5.8:1
+        "worldwide-fm": (Color(red: 0.996, green: 0.345, blue: 0.031), Color(red: 0.996, green: 0.345, blue: 0.031), true),
         // 警察对讲：VCPD 警徽蓝深底衬银色警徽（各机构共用）。
         "vice-city-police": (Color(red: 0.03, green: 0.10, blue: 0.28), Color(red: 0.06, green: 0.18, blue: 0.42), false),
-        // 白鹰 + 红字 → 深海军蓝底
-        "wktt": (Color(red: 0.04, green: 0.08, blue: 0.22), Color(red: 0.07, green: 0.14, blue: 0.36), false),
-        // 全球 FM：橙底（给定），紫墨；橙底白字仅约 2.6:1，故深字
-        "worldwide-fm": (Color(red: 0.98, green: 0.55, blue: 0.08), Color(red: 0.95, green: 0.45, blue: 0.05), true),
-        // MARK: 点播节目（整幅图，底色取图面主色深/浅端，边缘渐隐融入）
-        "drunk-kings": (Color(red: 0.05, green: 0.03, blue: 0.10), Color(red: 0.10, green: 0.06, blue: 0.18), false),
-        "final-act": (Color(red: 0.03, green: 0.05, blue: 0.12), Color(red: 0.06, green: 0.10, blue: 0.20), false),
-        "fuck-marry-murder": (Color(red: 1.00, green: 0.96, blue: 0.98), Color(red: 0.98, green: 0.90, blue: 0.95), true),
         // liquid-city 图与 honey-fm 为同一张透明图（疑似错图，待核资源），
         // 暂按蜂蜜字处理：深棕底、透明主体，与电台同呈现。
         "liquid-city": (Color(red: 0.14, green: 0.07, blue: 0.02), Color(red: 0.24, green: 0.12, blue: 0.03), false),
-        "the-safe-trap": (Color(red: 0.05, green: 0.16, blue: 0.12), Color(red: 0.08, green: 0.24, blue: 0.16), false),
-        "the-sniper-of-la-perle": (Color(red: 0.06, green: 0.03, blue: 0.05), Color(red: 0.12, green: 0.05, blue: 0.08), false),
-        "vice-city-true-stories": (Color(red: 0.98, green: 0.96, blue: 1.00), Color(red: 0.93, green: 0.90, blue: 0.99), true),
     ]
 
-    /// 整幅方形图（不透明、无透明主体）的节目/电台图：显示时边缘渐隐。
+    /// 整幅方形图（不透明、无透明主体）的节目/电台图：按与徽章相同的
+    /// 圆角方形裁切呈现（0.1.14，去掉原来显成圆形模糊的径向渐隐）。
     /// 其余台标均为透明底抠图，直接浮在背景上（已逐张核对 alpha）。
     private static let showArtworkAssets: Set<String> = [
         "the-vault-radio", "drunk-kings", "final-act",
@@ -412,20 +425,21 @@ struct StationBadge: View {
                    let path = Bundle.main.path(forResource: logo, ofType: "png"),
                    let uiImage = UIImage(contentsOfFile: path) {
                     if theme.isShowArtwork {
-                        // 点播节目整幅方形图：径向渐隐遮罩让图面边缘
-                        // 融入背景色，主体浮现，与电台透明台标同呈现，
-                        // 不再贴硬边方块。略放大补偿渐隐吃掉的边缘。
+                        // 点播节目整幅方形图（0.1.14）：原径向渐隐遮罩在真机上
+                        // 呈「圆形模糊」，现改为与字母徽章一致的圆角方形
+                        // （圆角 = size * 0.26，连续曲率），整幅图铺满、裁切，
+                        // 只加一圈薄高光描边，与其余台标保持同一卡片感。
                         Image(uiImage: uiImage)
                             .resizable()
                             .scaledToFill()
                             .frame(width: size, height: size)
-                            .scaleEffect(1.08)
-                            .mask(
-                                RadialGradient(
-                                    colors: [.black, .black.opacity(0.92), .clear],
-                                    center: .center,
-                                    startRadius: size * 0.30,
-                                    endRadius: size * 0.52))
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: size * 0.26, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(
+                                    cornerRadius: size * 0.26, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.18),
+                                                  lineWidth: 1))
                     } else {
                         // 真实台标透明底直接贴背景（去白框，照 ViceFrequency）；
                         // 深底时背后一团辉光衬托深色墨，浅底不加辉光免发灰。

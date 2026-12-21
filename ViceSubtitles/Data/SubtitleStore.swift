@@ -298,6 +298,9 @@ final class SubtitleStore {
         let slug = Self.songSlug(title)
         guard !slug.isEmpty else { return [] }
         if let mapped = songStationMap()[slug] { return mapped }
+        // 静态兜底（0.1.14）：官方曲目表里明确归属、但包内没有对应 DJ
+        // 介绍片段的歌曲（真机反馈 3 首切歌后显示未识别电台）。
+        if let fallback = Self.fallbackSongStations[slug] { return fallback }
         // 180 首中 2 首标题自带电台前缀（symphonyfm_…），
         // DJ slug 无对应片段，按前缀归 Symphony FM。
         if slug.hasPrefix("symphonyfm_") || slug.hasPrefix("symphony_fm_") {
@@ -305,6 +308,19 @@ final class SubtitleStore {
         }
         return []
     }
+
+    /// 静态歌曲→电台兜底（仅在 songStationMap() 无记录时生效；键为
+    /// `songSlug()` 结果，电台名为资源包 station_en 原名）。
+    /// 来源：GTA Wiki / 官方曲目表（2026-12-21 核对）。
+    private static let fallbackSongStations: [String: [String]] = [
+        // Stockyard FM（大围栏 FM）：Overmono《Good Lies》、
+        // Justice & Tame Impala《One Night / All Night》。
+        "good_lies": ["Stockyard FM"],
+        "one_night": ["Stockyard FM"],
+        "one_night_all_night": ["Stockyard FM"],
+        // Vice City FM（罪恶城 FM）：Curiosity Killed the Cat《Name and Number》。
+        "name_and_number": ["Vice City FM"],
+    ]
 
     /// 后台预热歌曲→电台映射：首次构建要扫 radio speech 3417 行，
     /// 不能落在识别中主线程的首个 music step 上。

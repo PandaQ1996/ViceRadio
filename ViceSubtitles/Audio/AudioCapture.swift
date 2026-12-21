@@ -154,24 +154,44 @@ final class AudioCapture: ObservableObject {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            // 麦克风模式（标准/语音凸显/宽谱）在 iPadOS 16.6 只对
-            // 通话类会话开放：.record+.default 时控制中心显示不可用
-            // （2026-12-21 真机实测）。改 .playAndRecord+.videoChat
-            // 声明通话类采集，控制中心即可选宽谱（外放识别推荐，
-            // 环境声不滤除）/语音凸显。defaultToSpeaker 防输出走听筒。
-            // 只开 .allowBluetoothA2DP（蓝牙耳机/音箱作输出），不开
-            // .allowBluetooth（HFP）：后者会把蓝牙设备麦克风纳入输入
-            // 路由，可能抢走 iPad 本机麦克风（识别的是电视外放声，
-            // 蓝牙麦离电视远且音质差），还会把输出压到通话音质。
-            try session.setCategory(.playAndRecord, mode: .videoChat,
-                                    options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            // 0.1.14：改回录音类 + 测量模式（.record + .measurement）。
+            // 0.1.12 为在控制中心开放「宽谱」切到 .playAndRecord + .videoChat，
+            // 但 videoChat 会启用 VPIO 语音处理（降噪/AGC/频响塑形），真机 A/B
+            // 对外放音乐识别是负优化；本 App 无播放需求，.record +
+            // .measurement 关闭系统语音处理、保留平坦宽频响，适合指纹匹配。
+            // 若设备/系统不支持 measurement，降级 .record + .default。
+            do {
+                try session.setCategory(.record, mode: .measurement, options: [])
+            } catch {
+                try session.setCategory(.record, mode: .default, options: [])
+            }
             try session.setActive(true, options: .notifyOthersOnDeactivation)
+            // 记录实际生效的会话参数，便于真机日志核对（模式/路由/采样率/通道）。
+            let route = session.currentRoute
+            let inputRoute = route.inputs.first
+            let outputRoute = route.outputs.first
+            DiagnosticLog.shared.log(
+                "AUDIO",
+                "音频会话 category=\(session.category.rawValue) "
+                    + "mode=\(session.mode.rawValue) "
+                    + "sampleRate=\(session.sampleRate) "
+                    + "ioBuffer=\(String(format: "%.4f", session.ioBufferDuration))s "
+                    + "输入=\(inputRoute?.portType.rawValue ?? "-")/\(inputRoute?.portName ?? "-") "
+                    + "输出=\(outputRoute?.portType.rawValue ?? "-") "
+                    + "其他音频=\(session.secondaryAudioShouldBeSilencedHint ? "有" : "无")")
         } catch {
             throw AudioCaptureError.underlying("配置音频会话失败：\(error.localizedDescription)")
         }
 
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
+        // 记录实际输入格式：采样率/通道数异常（如 0 或蓝牙 HFP 8k/16k）时
+        // 一眼能从日志看出是会话/路由问题还是识别问题。
+        DiagnosticLog.shared.log(
+            "AUDIO",
+            "输入格式 sampleRate=\(inputFormat.sampleRate) "
+                + "channels=\(inputFormat.channelCount) "
+                + "format=\(inputFormat.commonFormat.rawValue)")
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw AudioCaptureError.noInputFormat
         }

@@ -43,7 +43,9 @@ struct PoliceAgency: Equatable {
         (["vice-dale", "vice dale"],
          PoliceAgency(logoAsset: "vice-dale-police",
                       nameZH: "罪恶戴尔警局", nameEN: "Vice-Dale Police Department")),
-        (["hamlet", "哈姆雷特", "蓝庄"],
+        // 卓越广场（Excelsior Plaza）归哈姆雷特（0.1.14，真机反馈：
+        // 报卓越广场时仍显示上一机构警徽）。
+        (["hamlet", "哈姆雷特", "蓝庄", "excelsior plaza", "卓越广场"],
          PoliceAgency(logoAsset: "hamlet-police",
                       nameZH: "哈姆雷特警局", nameEN: "Hamlet City Police Department")),
         (["port gellhorn", "盖尔霍恩港"],
