@@ -37,7 +37,7 @@ struct ResourcePackView: View {
                     resourcePackManager.scanDocumentsForManualImport()
                 }
             } footer: {
-                Text("把 zip 拷到「我的 iPad > Vice Radio」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「继续下载」开始解压。")
+                Text("把 zip 拷到「我的 iPad > Vice Radio」后，点此手动扫描导入。导入复制完成后不会自动解压，需再点「开始解压」。")
             }
 
             Section("存储") {
@@ -216,9 +216,9 @@ struct ResourcePackView: View {
                 }
                 .buttonStyle(.bordered)
             }
-        case .paused:
+        case .paused(let progress):
             HStack(spacing: 8) {
-                Button("继续下载") {
+                Button(progress >= 1 ? "开始解压" : "继续下载") {
                     resourcePackManager.download(kind)
                 }
                 .buttonStyle(.borderedProminent)
