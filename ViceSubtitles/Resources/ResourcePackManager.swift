@@ -128,12 +128,12 @@ enum ResourcePackKind: String, CaseIterable {
         case .base:
             return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。下载约 143 MiB，解压约 207 MB。"
         case .police:
-            return "警察对讲指纹与字幕，下载约 1.82 GiB，解压约 2.21 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
+            return "警察对讲指纹与字幕，下载约 1.83 GiB，解压约 2.22 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
         }
     }
 }
 
-/// 资源包下载地址配置（0.1.18 起：合稿 v1.2.0，发布在我们自己的 Release）。
+/// 资源包下载地址配置（0.1.19 起：合稿 v1.2.0 + 新轨模板，发布在我们自己的 Release）。
 ///
 /// 来源：上游翻译库 liusihang/GTAVI-LocalizationPlus-Translations v1.2.0
 /// （2026-12-16）+ Veyra-LocalizationPlus 2.2.6.1 GameSub 声纹，由 Rio 的
@@ -141,17 +141,19 @@ enum ResourcePackKind: String, CaseIterable {
 /// - base_packs.zip（150,161,943 B，解压约 207 MB）：radio 5,109 轨 /
 ///   33,728 cue（+53 Snapmatic 新轨）、music 827 轨 / 32,797 cue（+29 条
 ///   mission_edit 剧情歌曲时间轴）、npc 沿用旧包（35,485 轨 / 82,134 cue 不变）。
-/// - police_pack.zip（1,957,398,727 B，解压约 2.21 GB）：police 1,132,246 轨 /
-///   1,114,648 cue（+3,944 轨 / +2,455 cue，10-code 译文统一），
-///   dct/spectral 验证模板沿用旧包（新轨暂无模板）。
-/// 发布页 https://github.com/PandaQ1996/ViceRadio/releases/tag/packs-v1.2.0
+///   地址沿用 packs-v1.2.0（文件未变）。
+/// - police_pack.zip（1,967,568,815 B，解压约 2.22 GB）：police 1,132,246 轨 /
+///   1,114,648 cue（+3,944 轨 / +2,455 cue，10-code 译文统一），并在旧包
+///   dct/spectral 模板上并入 police-templates-v1.2.0 增量（新 3,944 轨
+///   dct 全覆盖 + spectral 2,111 轨），manifest.templates_tracks=1,132,246。
+/// 发布页 https://github.com/PandaQ1996/ViceRadio/releases/tag/packs-v1.2.0-tpl
 enum ResourcePackConfig {
     static let isConfigured = true
     static let basePackURL = URL(
         string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/base_packs.zip"
     )!
     static let policePackURL = URL(
-        string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/police_pack.zip"
+        string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0-tpl/police_pack.zip"
     )!
 
     static func isConfigured(for kind: ResourcePackKind) -> Bool {
@@ -165,15 +167,15 @@ enum ResourcePackConfig {
     static func expectedBytes(for kind: ResourcePackKind) -> Int64 {
         switch kind {
         case .base: return 150_161_943
-        case .police: return 1_957_398_727
+        case .police: return 1_967_568_815
         }
     }
 
-    /// 旧版本下载文件字节数（packs-v1.0.0）：升级后残留的旧 partial
-    /// 不能给新包 Range 续传（旧 zip 前缀 + 新 zip 后缀 = 坏包），检测到即删重下。
+    /// 旧版本下载文件字节数（packs-v1.0.0 / 0.1.18 的 packs-v1.2.0）：升级后残留的
+    /// 旧 partial 不能给新包 Range 续传（旧 zip 前缀 + 新 zip 后缀 = 坏包），检测到即删重下。
     static let legacyBytes: [ResourcePackKind: [Int64]] = [
         .base: [147_961_270],
-        .police: [2_011_477_971],
+        .police: [2_011_477_971, 1_957_398_727],
     ]
 
     /// 各库内容版本指纹（manifest.json 的 tracks）：与 0.1.18 内置包一致。
@@ -184,9 +186,16 @@ enum ResourcePackConfig {
         .police: [("police", 1_132_246)],
     ]
 
-    /// 读取已安装库里某库 manifest.json 的 tracks（支持 base 的 <lib>/manifest.json
+    /// police 包还要求 dct/spectral 模板覆盖到全部轨（manifest.templates_tracks）。
+    /// 0.1.18 下过的 packs-v1.2.0 警频包缺新 3,944 轨模板（无此字段），
+    /// 判定版本不符 → 「需更新」重下 packs-v1.2.0-tpl。
+    static let requiredTemplateTracks: [String: Int] = [
+        "police": 1_132_246,
+    ]
+
+    /// 读取已安装库里某库的 manifest.json（支持 base 的 <lib>/manifest.json
     /// 与 police 平铺在包根的 manifest.json；找不到返回 nil）。
-    static func installedTrackCount(at root: URL, lib: String) -> Int? {
+    static func installedManifest(at root: URL, lib: String) -> [String: Any]? {
         let fm = FileManager.default
         var candidates: [URL] = [
             root.appendingPathComponent(lib).appendingPathComponent("manifest.json"),
@@ -201,19 +210,28 @@ enum ResourcePackConfig {
         for url in candidates {
             guard let data = try? Data(contentsOf: url),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let id = obj["id"] as? String, id == lib,
-                  let t = (obj["tracks"] as? NSNumber)?.intValue else { continue }
-            return t
+                  let id = obj["id"] as? String, id == lib else { continue }
+            return obj
         }
         return nil
     }
 
-    /// 已安装版本是否与当前内置期望一致（tracks 指纹全匹配）。
+    /// 读取已安装库里某库 manifest.json 的 tracks。
+    static func installedTrackCount(at root: URL, lib: String) -> Int? {
+        (installedManifest(at: root, lib: lib)?["tracks"] as? NSNumber)?.intValue
+    }
+
+    /// 已安装版本是否与当前内置期望一致（tracks 指纹全匹配，且带新轨模板）。
     static func installedVersionMatches(at root: URL, kind: ResourcePackKind) -> Bool {
         guard let reqs = requiredTrackCounts[kind] else { return true }
         for req in reqs {
-            guard let got = installedTrackCount(at: root, lib: req.lib),
+            guard let man = installedManifest(at: root, lib: req.lib),
+                  let got = (man["tracks"] as? NSNumber)?.intValue,
                   got == req.tracks else { return false }
+            if let tplReq = requiredTemplateTracks[req.lib] {
+                let tpl = (man["templates_tracks"] as? NSNumber)?.intValue ?? 0
+                if tpl != tplReq { return false }
+            }
         }
         return true
     }
@@ -690,7 +708,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             try? FileManager.default.removeItem(at: partialURL(for: kind))
         }
         let remaining = expected - min(partialBytes(for: kind), expected)
-        let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
+        let extractedEstimate: Int64 = kind == .police ? 2_216_743_569 : 210_000_000
         let requiredBytes = remaining + extractedEstimate + 100_000_000
         if let available = try? AppPaths.documentsDirectory.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]
@@ -970,7 +988,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         let canMove = srcPath.hasPrefix(tmpRoot) || srcPath.hasPrefix(inboxRoot)
         // 空间预检：staging zip + 解压后文件同时在盘（同下载口径）；
         // 可移动时源副本就是 staging，不再额外占一份。
-        let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
+        let extractedEstimate: Int64 = kind == .police ? 2_216_743_569 : 210_000_000
         let requiredBytes = (canMove ? 0 : expected) + extractedEstimate + 100_000_000
         if let available = try? AppPaths.documentsDirectory.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]

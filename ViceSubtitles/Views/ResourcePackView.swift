@@ -44,7 +44,7 @@ struct ResourcePackView: View {
                 infoCard(ResourcePackKind.police.detailText
                          + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。")
                 warningGroup(
-                    "选中文件后系统会先复制约 1.82GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Video」文件夹，回到本页点「扫描 Documents 并导入」。")
+                    "选中文件后系统会先复制约 1.83GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。若选择文件没反应，把 zip 用「文件」App 拷到「我的 iPad > Vice Video」文件夹，回到本页点「扫描 Documents 并导入」。")
             } header: {
                 Text("警用对讲库")
             }
@@ -198,7 +198,7 @@ struct ResourcePackView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(kind == .police
-                         ? "等待系统复制所选文件（约 1.82GB，可能需要数十秒），请不要取消或退出…"
+                         ? "等待系统复制所选文件（约 1.83GB，可能需要数十秒），请不要取消或退出…"
                          : "等待系统复制所选文件（约 150MB，可能需要数十秒），请不要取消或退出…")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.orange)
@@ -413,7 +413,7 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
         // 峰值约 zip + 解压后大小；不足时系统复制可能静默失败，
         // 提前在日志里说清（仍弹出选择器，用户可先清空间再选）。
         let expected = ResourcePackConfig.expectedBytes(for: kind)
-        let extractedEstimate: Int64 = kind == .police ? 2_205_160_160 : 210_000_000
+        let extractedEstimate: Int64 = kind == .police ? 2_216_743_569 : 210_000_000
         let requiredBytes = expected + extractedEstimate + 100_000_000
         if let available = try? AppPaths.documentsDirectory.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]
