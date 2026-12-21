@@ -358,6 +358,11 @@ final class ResourcePackManager: NSObject, ObservableObject {
     override init() {
         policePackEnabled = UserDefaults.standard.bool(forKey: Self.policeEnabledKey)
         super.init()
+        // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.6 数据流
+        // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
+        DiagnosticLog.shared.logPack(
+            "资源包模块 0.1.6(7)：data task 直写 App 容器 partial，"
+            + "不使用系统 downloadTask 临时文件；旧保存路径代码已移除")
         refreshStatesFromDisk()
         // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
         // 2026-12-21 真机实证），清掉，续传只认 partial 文件大小。
@@ -760,7 +765,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
             url: ResourcePackConfig.url(for: kind),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 120)
-        request.setValue("ViceRadio/0.1.5", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.1.6", forHTTPHeaderField: "User-Agent")
+        // 防代理 gzip 重编码导致落盘字节数与 expectedBytes 不符。
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if existing > 0 {
             request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
         }
@@ -799,6 +806,23 @@ final class ResourcePackManager: NSObject, ObservableObject {
             try? handle.synchronize()
             try? handle.close()
         }
+    }
+
+    /// 服务器从头返回整包时截断 partial 重写，否则拼接损坏。
+    private func restartPartialFromScratch(
+        kind: ResourcePackKind, existing: Int64, detail: String
+    ) {
+        DiagnosticLog.shared.logPack(
+            "\(kind.displayName) \(detail)，截断 partial \(existing) 字节从头写")
+        handleLock.lock()
+        if let handle = partialHandles[kind] {
+            try? handle.truncate(atOffset: 0)
+            try? handle.seek(toOffset: 0)
+        }
+        handleLock.unlock()
+        receivedBytes[kind] = 0
+        initialBytes[kind] = 0
+        lastFraction[kind] = 0
     }
 
     /// 暂停：取消任务，partial 已下字节保留，继续时 Range 续传。
@@ -941,101 +965,6 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     // MARK: - 下载完成与解压
 
-    /// 把下载临时文件同步落盘到暂存位置（必须在
-    /// didFinishDownloadingTo 回调返回前完成，返回后系统删临时文件）。
-    ///
-    /// 真机实证（2026-12-21 两次）：moveItem 报 NSCocoaErrorDomain
-    /// 513 permission access ResourcePacks；FileHandle 分块 copy
-    /// 兜底也报 513 couldn't be saved。源文件在
-    /// /var/mobile/Library/Caches/com.apple.nsurlsessiond/Downloads/
-    /// （后台 session 临时文件，TrollStore 容器下权限与普通沙盒不同），
-    /// 目标目录 isWritableFile=true、旧目标不存在仍失败，疑似目录
-    /// fileProtection（锁屏完成时 complete 类保护拒绝写入）或
-    /// Cocoa 层权限检查误报。
-    ///
-    /// 策略：候选位置依次 tmp -> ResourcePacks -> ResourcePacks
-    /// 唯一名 -> Documents；每个候选依次试 moveItem、FileHandle
-    /// 流式 copy、POSIX open/read/write（绕 Cocoa 权限检查）；
-    /// 落盘后校验字节数与源一致才算成功。每步错误码全记日志。
-    private func moveDownloadedFile(
-        from location: URL, kind: ResourcePackKind
-    ) throws -> URL {
-        let fileManager = FileManager.default
-        let sourceSize = ((try? fileManager.attributesOfItem(
-            atPath: location.path))?[.size] as? NSNumber)?.int64Value ?? -1
-        let sourceAttrs = try? fileManager.attributesOfItem(atPath: location.path)
-        DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 保存下载文件：源 \(location.path)，"
-            + "源大小 \(sourceSize)，"
-            + "源可读 \(fileManager.isReadableFile(atPath: location.path))，"
-            + "源保护 \(String(describing: sourceAttrs?[.protectionKey]))，"
-            + "源权限 \(String(describing: sourceAttrs?[.posixPermissions]))，"
-            + "源属主 \(String(describing: sourceAttrs?[.ownerAccountName]))")
-        ensureResourcePacksDirectory(kind: kind)
-        let stamp = Int(Date().timeIntervalSince1970)
-        let candidates: [URL] = [
-            URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("\(kind.directoryName).zip"),
-            partialURL(for: kind),
-            AppPaths.resourcePacksDirectory.appendingPathComponent(
-                "\(kind.directoryName)-\(stamp).zip"),
-            AppPaths.documentsDirectory
-                .appendingPathComponent("\(kind.directoryName).zip"),
-        ]
-        var lastError: Error = NSError(domain: "ViceRadio", code: 513, userInfo: [
-            NSLocalizedDescriptionKey: "所有候选位置保存均失败"])
-        for target in candidates {
-            // 源已被前一候选的 move 消费则不会走到这里（成功即 return）。
-            guard fileManager.fileExists(atPath: location.path) else { break }
-            do {
-                try prepareTargetDirectory(for: target, kind: kind)
-                if fileManager.fileExists(atPath: target.path) {
-                    try fileManager.removeItem(at: target)
-                }
-            } catch {
-                lastError = error
-                logSaveFailure(kind: kind, step: "准备目标 \(target.path)", error: error)
-                continue
-            }
-            // 1) moveItem
-            do {
-                try fileManager.moveItem(at: location, to: target)
-                if verifySaved(target, sourceSize: sourceSize, kind: kind, via: "move") {
-                    return target
-                }
-            } catch {
-                lastError = error
-                logSaveFailure(kind: kind, step: "move -> \(target.path)", error: error)
-            }
-            guard fileManager.fileExists(atPath: location.path) else { break }
-            // 2) FileHandle 流式 copy（读源写目标，不经 copyItem）
-            do {
-                try streamCopy(from: location, to: target, kind: kind)
-                if verifySaved(target, sourceSize: sourceSize, kind: kind, via: "FileHandle copy") {
-                    try? fileManager.removeItem(at: location)
-                    return target
-                }
-            } catch {
-                lastError = error
-                logSaveFailure(kind: kind, step: "FileHandle copy -> \(target.path)", error: error)
-                try? fileManager.removeItem(at: target)
-            }
-            // 3) POSIX 直读写（绕 NSCocoa 513 权限检查）
-            do {
-                try posixCopy(from: location, to: target, kind: kind)
-                if verifySaved(target, sourceSize: sourceSize, kind: kind, via: "POSIX copy") {
-                    try? fileManager.removeItem(at: location)
-                    return target
-                }
-            } catch {
-                lastError = error
-                logSaveFailure(kind: kind, step: "POSIX copy -> \(target.path)", error: error)
-                try? fileManager.removeItem(at: target)
-            }
-        }
-        throw lastError
-    }
-
     private func logSaveFailure(kind: ResourcePackKind, step: String, error: Error) {
         let nsError = error as NSError
         DiagnosticLog.shared.logPack(
@@ -1094,108 +1023,6 @@ final class ResourcePackManager: NSObject, ObservableObject {
         try? fileManager.setAttributes(
             [.protectionKey: FileProtectionType.none],
             ofItemAtPath: directory.path)
-    }
-
-    private func verifySaved(
-        _ target: URL, sourceSize: Int64, kind: ResourcePackKind, via: String
-    ) -> Bool {
-        let size = ((try? FileManager.default.attributesOfItem(
-            atPath: target.path))?[.size] as? NSNumber)?.int64Value ?? -1
-        let ok = sourceSize > 0 && size == sourceSize
-        DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 保存校验[\(via)] \(target.path)："
-            + "\(size)/\(sourceSize) 字节，\(ok ? "通过" : "不通过")")
-        if !ok { try? FileManager.default.removeItem(at: target) }
-        return ok
-    }
-
-    /// FileHandle 流式 copy：createFile 带 protection none，
-    /// 读/写分别开句柄，失败能分清是源不可读还是目标不可写。
-    private func streamCopy(from location: URL, to target: URL, kind: ResourcePackKind) throws {
-        let fileManager = FileManager.default
-        let created = fileManager.createFile(
-            atPath: target.path, contents: nil,
-            attributes: [.protectionKey: FileProtectionType.none])
-        DiagnosticLog.shared.logPack(
-            "\(kind.displayName) createFile \(target.path)：\(created)")
-        let reader: FileHandle
-        do {
-            reader = try FileHandle(forReadingFrom: location)
-        } catch {
-            logSaveFailure(kind: kind, step: "打开源文件读", error: error)
-            throw error
-        }
-        let writer: FileHandle
-        do {
-            writer = try FileHandle(forWritingTo: target)
-        } catch {
-            try? reader.close()
-            logSaveFailure(kind: kind, step: "打开目标文件写", error: error)
-            throw error
-        }
-        defer {
-            try? reader.close()
-            try? writer.close()
-        }
-        while true {
-            let chunk = try reader.read(upToCount: 8 * 1024 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            try writer.write(contentsOf: chunk)
-        }
-        try writer.synchronize()
-    }
-
-    /// POSIX 直读写兜底：open/read/write 不经 NSCocoa 权限检查，
-    /// errno 全记日志。2 GB 分块，不占内存。
-    private func posixCopy(from location: URL, to target: URL, kind: ResourcePackKind) throws {
-        let srcFD = Darwin.open(location.path, O_RDONLY)
-        guard srcFD >= 0 else {
-            let code = errno
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) POSIX open 源失败 errno \(code)："
-                + String(cString: strerror(code)))
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
-                NSLocalizedDescriptionKey: "POSIX 打开源文件失败（errno \(code)）"])
-        }
-        defer { Darwin.close(srcFD) }
-        let dstFD = Darwin.open(
-            target.path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o644))
-        guard dstFD >= 0 else {
-            let code = errno
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) POSIX open 目标失败 errno \(code)："
-                + String(cString: strerror(code)))
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
-                NSLocalizedDescriptionKey: "POSIX 打开目标文件失败（errno \(code)）"])
-        }
-        defer { Darwin.close(dstFD) }
-        var buffer = [UInt8](repeating: 0, count: 8 * 1024 * 1024)
-        while true {
-            let readCount = Darwin.read(srcFD, &buffer, buffer.count)
-            if readCount == 0 { break }
-            if readCount < 0 {
-                if errno == EINTR { continue }
-                let code = errno
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
-                    NSLocalizedDescriptionKey: "POSIX 读源文件失败（errno \(code)）"])
-            }
-            var written = 0
-            while written < readCount {
-                let n = buffer.withUnsafeBufferPointer { ptr in
-                    Darwin.write(dstFD, ptr.baseAddress! + written, readCount - written)
-                }
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    let code = errno
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
-                        NSLocalizedDescriptionKey: "POSIX 写目标文件失败（errno \(code)）"])
-                }
-                written += n
-            }
-        }
-        Darwin.fsync(dstFD)
-        DiagnosticLog.shared.logPack(
-            "\(kind.displayName) POSIX copy 完成：\(target.path)")
     }
 
     /// partial 已完整：校验字节数后进解压。
@@ -1394,26 +1221,78 @@ extension ResourcePackManager: URLSessionDataDelegate {
                 kind: kind, reason: httpFailureReason(status: status))
             return
         }
-        if existing > 0, status == 200 {
-            // 服务器忽略 Range 返回整包：只能截断 partial 从头写，
-            // 否则文件拼接损坏。日志明记（正常 GitHub/S3 支持 Range）。
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 服务器忽略 Range 返回 200，"
-                + "截断 partial \(existing) 字节从头写")
-            handleLock.lock()
-            if let handle = partialHandles[kind] {
-                try? handle.truncate(atOffset: 0)
-                try? handle.seek(toOffset: 0)
+        // 响应头强校验（采纳 Kimi 修复包，2026-12-21）：把下到
+        // 最后才暴露的拼接/大小错误提前到响应头拦下，不白下 2 GB。
+        // 先校验后截断，校验失败时 partial 原样保留。
+        let http = response as? HTTPURLResponse
+        let contentRange = http?.value(forHTTPHeaderField: "Content-Range")
+        // Content-Range: bytes <start>-<end>/<total>（total 可为 *）
+        var rangeStart: Int64?
+        var serverTotal: Int64 = -1
+        if let contentRange {
+            let parts = contentRange
+                .replacingOccurrences(of: "bytes", with: "")
+                .trimmingCharacters(in: .whitespaces)
+                .split(separator: "/")
+            if let rangePart = parts.first,
+               let startText = rangePart.split(separator: "-").first {
+                rangeStart = Int64(startText.trimmingCharacters(in: .whitespaces))
             }
-            handleLock.unlock()
-            receivedBytes[kind] = 0
-            initialBytes[kind] = 0
-            lastFraction[kind] = 0
+            if parts.count > 1 {
+                serverTotal = Int64(
+                    parts[1].trimmingCharacters(in: .whitespaces)) ?? -1
+            }
         }
-        if status == 206, let http = response as? HTTPURLResponse,
-           let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) Range 续传确认：\(contentRange)")
+        if status == 200, let http, http.expectedContentLength > 0 {
+            serverTotal = http.expectedContentLength
+        }
+        // 1) 服务器文件总大小与内置 expectedBytes 不一致：立刻中止。
+        if serverTotal > 0, serverTotal != expected {
+            completionHandler(.cancel)
+            let message = "服务器上的资源包是 \(serverTotal) 字节，"
+                + "与 App 内置的 \(expected) 字节不一致"
+                + "（上游可能重新打包过）。请更新 App 或让开发者同步"
+                + "ResourcePackConfig.expectedBytes 后再下载，已中止以免白下。"
+            DiagnosticLog.shared.logPack("\(kind.displayName) \(message)")
+            handleDownloadFailure(kind: kind, reason: message)
+            return
+        }
+        // 2) 206 起点必须等于本地已下字节（含本地为 0 时起点须为 0，
+        //    补 Kimi 版缺口）；缺头部/偏移不符继续 append 文件必坏。
+        if status == 206 {
+            guard let rangeStart else {
+                completionHandler(.cancel)
+                handleDownloadFailure(
+                    kind: kind,
+                    reason: "续传响应缺少或无法解析 Content-Range"
+                        + "（\(contentRange ?? "无")），无法确认写入偏移，"
+                        + "已中止以免写坏已下部分")
+                return
+            }
+            if rangeStart == 0, existing > 0 {
+                // 服务器从头返回：等同忽略 Range，截断重写。
+                restartPartialFromScratch(
+                    kind: kind, existing: existing,
+                    detail: "续传响应从 0 开始（\(contentRange ?? "")）")
+            } else if rangeStart != existing {
+                completionHandler(.cancel)
+                handleDownloadFailure(
+                    kind: kind,
+                    reason: "续传偏移不一致：本地已下 \(existing) 字节，"
+                        + "服务器却返回 \(contentRange ?? "")。"
+                        + "已中止且未写入任何字节，请取消后重新下载")
+                return
+            } else {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) Range 续传确认：\(contentRange ?? "")")
+            }
+        }
+        if existing > 0, status == 200 {
+            // 服务器忽略 Range 返回整包：截断 partial 从头写，
+            // 否则文件拼接损坏（正常 GitHub/S3 支持 Range）。
+            restartPartialFromScratch(
+                kind: kind, existing: existing,
+                detail: "服务器忽略 Range 返回 200")
         }
         completionHandler(.allow)
     }
@@ -1426,6 +1305,21 @@ extension ResourcePackManager: URLSessionDataDelegate {
         guard let kind = kind(for: dataTask),
               isCurrent(dataTask, kind: kind)
         else { return }
+        // 超量拦截：累计接收超过预期（配置过期/代理改写/偏移错乱）
+        // 立即中止，不写出超长坏文件。
+        let expectedBytes = ResourcePackConfig.expectedBytes(for: kind)
+        let alreadyReceived = receivedBytes[kind] ?? 0
+        if alreadyReceived + Int64(data.count) > expectedBytes {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 接收数据超过预期："
+                + "\(alreadyReceived + Int64(data.count))/\(expectedBytes) 字节，已中止")
+            dataTask.cancel()
+            handleDownloadFailure(
+                kind: kind,
+                reason: "接收数据超过预期大小（\(expectedBytes) 字节），"
+                    + "响应与资源包配置不符")
+            return
+        }
         handleLock.lock()
         let handle = partialHandles[kind]
         var writeError: Error?
@@ -1445,8 +1339,8 @@ extension ResourcePackManager: URLSessionDataDelegate {
                 reason: "写入下载文件失败：\(writeError.localizedDescription)")
             return
         }
-        let expected = ResourcePackConfig.expectedBytes(for: kind)
-        let written = min((receivedBytes[kind] ?? 0) + Int64(data.count), expected)
+        let expected = expectedBytes
+        let written = alreadyReceived + Int64(data.count)
         receivedBytes[kind] = written
         let now = Date()
         if let last = lastProgressPublish[kind],
