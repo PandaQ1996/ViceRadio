@@ -241,10 +241,6 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     private static let policeEnabledKey = "resourcePacks.policeEnabled"
 
-    /// 后台下载完成时系统唤醒 App 的回调（AppDelegate 转交，
-    /// urlSessionDidFinishEvents 里调用，告诉系统事件处理完毕）。
-    var backgroundCompletionHandler: (() -> Void)?
-
     /// 数据流直写下载（2026-12-21 改版）：
     ///
     /// 不用系统 downloadTask 临时文件：真机实证保存临时文件
@@ -1477,14 +1473,6 @@ extension ResourcePackManager: URLSessionDataDelegate {
             self?.downloadInfo[kind] = info
         }
         setState(.downloading(progress: progress), for: kind)
-    }
-
-    /// 后台事件回调保留（旧版后台 session 兼容，AppDelegate 转交）。
-    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { [weak self] in
-            self?.backgroundCompletionHandler?()
-            self?.backgroundCompletionHandler = nil
-        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
