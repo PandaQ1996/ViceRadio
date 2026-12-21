@@ -243,6 +243,37 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     private static let policeEnabledKey = "resourcePacks.policeEnabled"
 
+    /// 连续启动未就绪计数（0.1.11 遗留项）：完整文件在盘待
+    /// finalize（或上次解压标记残留）却未就绪时，每次启动
+    /// +1 并持久化；就绪/删除包时清零。≥2 次判定自动
+    /// finalize 陷入循环（如 0.1.8 解压闪退循环）：跳过自动
+    /// finalize、清理 .tmp 半成品与标记、置 failed 提示手动
+    /// 处理。未下载/下载未完成不计数（正常状态，不误报）。
+    private static func notReadyLaunchesKey(
+        for kind: ResourcePackKind
+    ) -> String {
+        "resourcePacks.consecutiveNotReadyLaunches.\(kind.rawValue)"
+    }
+
+    private func consecutiveNotReadyLaunches(
+        for kind: ResourcePackKind
+    ) -> Int {
+        UserDefaults.standard.integer(
+            forKey: Self.notReadyLaunchesKey(for: kind))
+    }
+
+    private func setConsecutiveNotReadyLaunches(
+        _ count: Int, for kind: ResourcePackKind
+    ) {
+        if count > 0 {
+            UserDefaults.standard.set(
+                count, forKey: Self.notReadyLaunchesKey(for: kind))
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: Self.notReadyLaunchesKey(for: kind))
+        }
+    }
+
     /// 数据流直写下载（2026-12-21 改版）：
     ///
     /// 不用系统 downloadTask 临时文件：真机实证保存临时文件
@@ -366,9 +397,19 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.10(11)：inflate 固定缓冲区修复 memmove 越界；启动不自动解压/不自动导入，手动触发；data task 直写，"
+            "资源包模块 0.1.11(12)：图标完整性修复（大围栏白底浅蓝图案/全球橙底等）；"
+            + "ZipExtractor 本地头与中央目录尺寸校验 + inflate 失败字段日志；"
+            + "连续启动未就绪计数（≥2 跳过自动 finalize+清理+提示）；"
+            + "inflate 固定缓冲区；启动不自动解压/不自动导入，手动触发；data task 直写，"
             + "选择器 asCopy=true 复制模式 + Documents 免选择器兜底，"
             + "不使用系统 downloadTask 临时文件；旧保存路径代码已移除")
+        // 连续启动未就绪计数须在 cleanupStartupArtifacts 删
+        // 标记前捕获「上次解压未完成」证据。
+        let hadExtractionMarker = Dictionary(uniqueKeysWithValues:
+            ResourcePackKind.allCases.map {
+                ($0, FileManager.default.fileExists(
+                    atPath: extractionMarkerURL(for: $0).path))
+            })
         cleanupStartupArtifacts()
         refreshStatesFromDisk()
         // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
@@ -381,12 +422,47 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 重进解压再崩，形成闪退循环、覆盖重装也无效（数据保留）。
         // 现只记录，状态由 refreshStatesFromDisk 置 paused(1)，
         // 用户在资源包页手动点「开始解压」才解压。
-        for kind in ResourcePackKind.allCases
-        where partialBytes(for: kind)
-            == ResourcePackConfig.expectedBytes(for: kind)
-            && !isReadyOnDisk(kind) {
+        for kind in ResourcePackKind.allCases {
+            if isReadyOnDisk(kind) {
+                setConsecutiveNotReadyLaunches(0, for: kind)
+                continue
+            }
+            let completeOnDisk = partialBytes(for: kind)
+                == ResourcePackConfig.expectedBytes(for: kind)
+            guard completeOnDisk || hadExtractionMarker[kind] == true else {
+                // 未下载/下载未完成是正常状态，不计数、不误报；
+                // 无完整文件也无标记时旧计数一并清掉（如已删包）。
+                setConsecutiveNotReadyLaunches(0, for: kind)
+                continue
+            }
+            let launches = consecutiveNotReadyLaunches(for: kind) + 1
+            setConsecutiveNotReadyLaunches(launches, for: kind)
             DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 完整文件在盘，等待手动继续解压（启动不自动处理）")
+                "\(kind.displayName) 连续第 \(launches) 次启动未就绪"
+                + "（完整文件在盘=\(completeOnDisk)，"
+                + "上次解压未完成标记=\(hadExtractionMarker[kind] == true)）")
+            if launches >= 2 {
+                // 跳过自动 finalize（启动本就不自动解压，此处
+                // 明确拦截并清理半成品），完整文件保留，提示
+                // 用户手动处理，避免自动流程反复崩溃循环。
+                let tempDestination = AppPaths.resourcePacksDirectory
+                    .appendingPathComponent(
+                        "\(kind.directoryName).tmp", isDirectory: true)
+                try? FileManager.default.removeItem(at: tempDestination)
+                try? FileManager.default.removeItem(
+                    at: extractionMarkerURL(for: kind))
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 连续 \(launches) 次启动未就绪，"
+                    + "跳过自动 finalize，已清理半成品与解压标记，等待手动处理")
+                setState(.failed(message:
+                    "连续 \(launches) 次启动仍未就绪，已跳过自动解压并清理半成品。"
+                    + "完整文件已保留，请点「开始解压」手动重试；"
+                    + "若仍失败，请删除该资源包后重新下载/导入。"),
+                    for: kind)
+            } else if completeOnDisk {
+                DiagnosticLog.shared.logPack(
+                    "\(kind.displayName) 完整文件在盘，等待手动继续解压（启动不自动处理）")
+            }
         }
     }
 
@@ -958,7 +1034,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             url: ResourcePackConfig.url(for: kind),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
             timeoutInterval: 120)
-        request.setValue("ViceRadio/0.1.10", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.1.11", forHTTPHeaderField: "User-Agent")
         // 防代理 gzip 重编码导致落盘字节数与 expectedBytes 不符。
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if existing > 0 {
@@ -1049,6 +1125,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.downloadInfo[kind] = nil
         }
+        setConsecutiveNotReadyLaunches(0, for: kind)
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 取消下载，partial 已删除")
         setState(.notDownloaded, for: kind)
@@ -1353,6 +1430,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             try? fileManager.removeItem(at: stagingURL)
             clearResumeData(for: kind, reason: "解压完成")
             DiagnosticLog.shared.logPack("\(kind.displayName) 解压校验完成，已就绪（\(source)）")
+            setConsecutiveNotReadyLaunches(0, for: kind)
             setState(.ready, for: kind)
         } catch {
             try? fileManager.removeItem(at: tempDestination)
