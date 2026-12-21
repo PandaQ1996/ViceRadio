@@ -305,22 +305,35 @@ struct ContentView: View {
     // MARK: - 布局
 
     private func landscapeLayout(size: CGSize) -> some View {
-        Group {
+        let spacing: CGFloat = size.width < 900 ? 28 : 48
+        let stationWidth = min(320, max(230, size.width * 0.30))
+        // 双栏整块限宽（0.1.13）：左列 + 间距 + 字幕列上限 660，整体居中。
+        // 11" Pro（1194）/12.9"（1366）右侧原来固定空 130 / 302pt，字幕再长也偏左；
+        // iPad mini 6（1133）可用宽 1061，余量仅 33pt，只右移 16.5pt，观感基本不变。
+        let blockWidth = stationWidth + spacing + 660
+        return Group {
             if centeredLayout {
                 subtitlePanel(alignment: .center, size: size)
                     .frame(maxWidth: min(660, size.width - 72))
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
-                HStack(alignment: .center, spacing: size.width < 900 ? 28 : 48) {
+                HStack(alignment: .center, spacing: spacing) {
                     if !focusMode {
                         stationPanel(logoSize: min(230, size.width * 0.20), compact: false)
-                            .frame(width: min(320, max(230, size.width * 0.30)))
+                            .frame(width: stationWidth)
                             .transition(.opacity)
                     }
-                    subtitlePanel(alignment: focusMode ? .center : .leading, size: size)
-                        .frame(maxWidth: .infinity,
-                               alignment: focusMode ? .center : .leading)
+                    // 双栏模式（0.1.13）：字幕文本在 660 列内居中，列仍贴左列起点。
+                    // 实测 iPad mini 6：短句（10 字）构图重心偏移 −14.1% → −6.3%，
+                    // 14 字 −7.5% → −3.0%；左缘随行长移动属居中字幕常态。
+                    // 专注模式左列隐藏，整块居中。
+                    subtitlePanel(alignment: .center,
+                                  columnAlignment: focusMode ? .center : .leading,
+                                  size: size)
                 }
+                .frame(maxWidth: focusMode ? .infinity : blockWidth,
+                       alignment: focusMode ? .center : .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -432,7 +445,8 @@ struct ContentView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, compact ? 14 : 28)
+        // 与主内容 36pt 参考线对齐（0.1.13，原 28px 左缘比内容差 8pt）。
+        .padding(.horizontal, compact ? 14 : 36)
         .padding(.top, 18)
         // 专注模式 chrome 3s 淡出、点屏只切换显隐（11/21）；淡出后不拦截点按，
         // 点按落到主布局切换 chrome，退出专注只走眼睛按钮（见 onTapGesture）。
@@ -497,7 +511,7 @@ struct ContentView: View {
                 .animation(.easeInOut(duration: 0.4), value: chromeVisible)
             }
         }
-        .padding(.horizontal, size.width < 560 ? 14 : 28)
+        .padding(.horizontal, size.width < 560 ? 14 : 36)
         // 菜单可见时本按钮不渲染（1），底部间距固定即可。
         .padding(.bottom, 26)
     }
@@ -544,6 +558,8 @@ struct ContentView: View {
                     }
                     tagRow(centered: false)
                 }
+                .opacity(viewModel.isAdBreak ? 0.6 : 1)
+                .animation(.easeInOut(duration: 0.25), value: viewModel.isAdBreak)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -582,6 +598,9 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
                 .id(viewModel.stationNameEN ?? viewModel.stationName ?? "none")
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+                // 广告弱提示（0.1.13，方案 A）：广告期间台名半透明，DJ/歌曲回来恢复。
+                .opacity(viewModel.isAdBreak ? 0.6 : 1)
+                .animation(.easeInOut(duration: 0.25), value: viewModel.isAdBreak)
 
                 tagRow(centered: true)
             }
@@ -604,6 +623,12 @@ struct ContentView: View {
                     tagChip(icon: libraryTagIcon,
                             text: libraryTagText(libraryKind),
                             tint: VicePalette.libraryColor(libraryKind))
+                }
+                // 广告弱提示（0.1.13，方案 A）：广告轨期间明示「广告」，台名同步半透明；
+                // 台内广告与新闻共用轨道，电台名沿用上一确认电台（见 SubtitleViewModel）。
+                if viewModel.isAdBreak {
+                    tagChip(icon: "megaphone.fill", text: "广告",
+                            tint: VicePalette.sunsetOrange)
                 }
                 if let title = viewModel.contentTitle, !title.isEmpty {
                     tagChip(icon: contentTagIcon, text: title)
@@ -681,7 +706,13 @@ struct ContentView: View {
 
     // MARK: - 右侧字幕
 
-    private func subtitlePanel(alignment: HorizontalAlignment, size: CGSize) -> some View {
+    /// - Parameters:
+    ///   - alignment: 面板内文字的行对齐（.center 时前后行/当前行/说话人都居中）。
+    ///   - columnAlignment: 660 字幕列在可用区里的摆放；nil 时跟随 alignment
+    ///     （居中布局/竖屏居中；两栏横屏传 .leading，让列贴左列起点、文本列内居中）。
+    private func subtitlePanel(alignment: HorizontalAlignment,
+                               columnAlignment: Alignment? = nil,
+                               size: CGSize) -> some View {
         // Equatable 子视图：麦克风电平每 0.15s 刷新时，
         // 字幕内容没变就不重绘，滚动动画不被打断（流畅度优化）。
         SubtitlePanelView(
@@ -703,9 +734,9 @@ struct ContentView: View {
             isLightBackground: isLightBackground,
             isGap: viewModel.isSubtitleGap)
         .equatable()
-        // 字幕列限宽 660（3，面板内），列在可用区内按对齐摆放。
+        // 字幕列限宽 660（3，面板内），列在可用区内按 columnAlignment 摆放。
         .frame(maxWidth: .infinity,
-               alignment: alignment == .center ? .center : .leading)
+               alignment: columnAlignment ?? (alignment == .center ? .center : .leading))
     }
 
     // MARK: - 二级菜单
@@ -1012,9 +1043,11 @@ private struct ImmersiveBackgroundView: View, Equatable {
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if !focusMode {
                 Color.black.opacity(isLight ? 0.08 : 0.16)
+                // 左上高光（0.1.13）：原来锚在 .topLeading，实测截图左上格比右上亮
+                // 约 56%，第一眼被拉向左上；改为屏幕居中，左右亮度对称。
                 RadialGradient(
                     colors: [Color.white.opacity(isLight ? 0.20 : 0.14), .clear],
-                    center: .topLeading, startRadius: 0, endRadius: 640)
+                    center: .center, startRadius: 0, endRadius: 640)
             }
         }
     }

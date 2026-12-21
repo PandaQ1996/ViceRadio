@@ -34,6 +34,10 @@ final class SubtitleViewModel: ObservableObject {
     /// 电台中/英文名拆分（V4 两行排版 + 主题色/logo 按英文名匹配）。
     @Published private(set) var stationNameZH: String?
     @Published private(set) var stationNameEN: String?
+    /// 广告弱提示（0.1.13，方案 A）：radio 库 advert 轨识别中为 true。
+    /// 此时电台名半透明 + 标签行加「广告」chip，不改徽章与状态底；
+    /// 非广告轨 / 其他库 / 停止识别即复位，DJ/ident/歌曲回来自动纠台。
+    @Published private(set) var isAdBreak = false
     @Published private(set) var contentTitle: String?
     @Published private(set) var libraryKind: LibraryKind?
     /// 警察对讲当前机构（地点关键词命中切换，未命中粘性保留，默认 VCPD）。
@@ -201,6 +205,8 @@ final class SubtitleViewModel: ObservableObject {
         lastDisplayedTrackKey = nil
         lastRadioStationEN = nil
         lastRadioStationZH = nil
+        isAdBreak = false
+        policeLineHistory.removeAll()
         cachedInfoKey = nil
         cachedInfo = nil
         diagnosticLog.log("ENGINE", "识别已停止")
@@ -237,6 +243,11 @@ final class SubtitleViewModel: ObservableObject {
     /// 广告/新闻沿用它；未映射歌曲切歌时清掉，不报错台。
     private var lastRadioStationEN: String?
     private var lastRadioStationZH: String?
+    /// 警用对讲跨轨历史（0.1.13）：实测每轨基本单句（一次会话 15 次匹配
+    /// 落在 15 个不同 trackN），同轨没有相邻 cue，旧实现警用界面永远
+    /// 没有前后行。这里保留最近几条已确认的警用播报，用来补「上一句」弱化行；
+    /// 电台/歌曲或停止识别即清空，不跨会话串台。
+    private var policeLineHistory: [(trackN: Int, line: SubtitleLine)] = []
     /// 上次已显示的轨键（库:轨）：判断是否切歌/切轨。
     private var lastDisplayedTrackKey: String?
     /// trackInfo 单轨缓存：同一轨每 step（250ms）重复查 SQL 无意义。
@@ -310,6 +321,8 @@ final class SubtitleViewModel: ObservableObject {
         var title = match.title ?? info?.title
         var displayEN: String?
         var displayZH: String?
+        // 广告弱提示（0.1.13，方案 A）：与下方保留上一电台的分支同判据。
+        let isAdvert = match.library == .radio && info?.category == "advert"
 
         switch match.library {
         case .radio:
@@ -387,6 +400,13 @@ final class SubtitleViewModel: ObservableObject {
         currentMatch = match
         libraryKind = match.library
         lastDisplayedTrackKey = infoKey ?? lastDisplayedTrackKey
+        // 广告弱提示（0.1.13）：只在值变化时写，避免每 step 触发多余刷新。
+        if isAdBreak != isAdvert { isAdBreak = isAdvert }
+        // 离开警用（电台/歌曲/NPC 任一确认）就清掉警用历史，避免下次进警用
+        // 时把上一次会话的旧播报当「上一句」显示。
+        if match.library != .police, !policeLineHistory.isEmpty {
+            policeLineHistory.removeAll()
+        }
         if match.library == .music, displayEN == nil, isTrackChange {
             // 未映射切歌清旧台：后续广告/新闻也不得复活旧台名。
             lastRadioStationEN = nil
@@ -477,12 +497,50 @@ final class SubtitleViewModel: ObservableObject {
 
         if current == nil, currentLine != nil {
             // 间歇保持：前后行一并保留，避免弱化句周围布局跳动。
-        } else if let current, let index = lines.firstIndex(of: current) {
-            previousLine = index > 0 ? lines[index - 1] : nil
-            nextLine = index + 1 < lines.count ? lines[index + 1] : nil
+        } else if let current {
+            // 前后行（0.1.13）：按整轨 cue 索引取相邻行，不再受 ±30s 时间窗
+            // 限制（长静默的轨会因窗口把相邻行截掉）；警用的同轨相邻行通常为空，
+            // 由下方跨轨历史补「上一句」。
+            if let store, let trackN = match.trackN {
+                let all = store.cues(trackN: trackN)
+                if let index = all.firstIndex(where: { $0.id == current.id }) {
+                    previousLine = index > 0 ? all[index - 1] : nil
+                    nextLine = index + 1 < all.count ? all[index + 1] : nil
+                } else if let index = lines.firstIndex(of: current) {
+                    previousLine = index > 0 ? lines[index - 1] : nil
+                    nextLine = index + 1 < lines.count ? lines[index + 1] : nil
+                } else {
+                    previousLine = nil
+                    nextLine = nil
+                }
+            } else if let index = lines.firstIndex(of: current) {
+                // Mock / 内置演示字幕：沿用窗口切片。
+                previousLine = index > 0 ? lines[index - 1] : nil
+                nextLine = index + 1 < lines.count ? lines[index + 1] : nil
+            } else {
+                previousLine = nil
+                nextLine = nil
+            }
         } else {
             previousLine = nil
             nextLine = nil
+        }
+
+        // 警用对讲前后行（0.1.13 与电台统一）：警用每轨基本单句，同轨取不到
+        // 「上一句」，改用跨轨历史里最近一条播报做弱化前行；「下一句」是实时
+        // 广播、库里没有可预知的内容，nextLine 保持同轨结果（通常空），
+        // 下一句识别到后按与电台相同的弹簧动画滚成当前行。
+        if match.library == .police, let current, let trackN = match.trackN {
+            if policeLineHistory.last?.line.id != current.id {
+                policeLineHistory.removeAll { $0.line.id == current.id }
+                policeLineHistory.append((trackN: trackN, line: current))
+                if policeLineHistory.count > 3 {
+                    policeLineHistory.removeFirst(policeLineHistory.count - 3)
+                }
+            }
+            if previousLine == nil {
+                previousLine = policeLineHistory.dropLast().last?.line
+            }
         }
     }
 
