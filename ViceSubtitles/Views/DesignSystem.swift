@@ -226,8 +226,8 @@ struct StationTheme {
         "radio-la-ola": (Color(red: 0.590, green: 0.288, blue: 0.755), Color(red: 0.282, green: 0.173, blue: 0.459), false),
         // 官方 #E4E4E4 浅灰白（蓝色 LJ 标，旧版误用深蓝底）→ 深字 14.4:1
         "leonida-jazz-radio": (Color(red: 0.894, green: 0.894, blue: 0.894), Color(red: 0.894, green: 0.894, blue: 0.894), true),
-        // 官方 #C19A36 金黄（红黄绿圆徽）→ 深字 6.8:1
-        "radio-on-u": (Color(red: 0.757, green: 0.604, blue: 0.212), Color(red: 0.741, green: 0.604, blue: 0.212), true),
+        // 0.1.24 皆您电台（Radio On-U）：红黄绿三色圆徽，背景改三段渐变（白字，见 backgroundColors）。
+        "radio-on-u": (Color(red: 0.72, green: 0.55, blue: 0.16), Color(red: 0.14, green: 0.42, blue: 0.22), false),
         // 官方 #D0E0E4→#2CC9FD 浅蓝网格（白字 SFM，旧版误用纯白）→ 深字 9.5:1
         "stockyard-fm": (Color(red: 0.816, green: 0.878, blue: 0.894), Color(red: 0.173, green: 0.788, blue: 0.992), true),
         // 官方 #E1E2E2 浅灰 → 深字 14.1:1
@@ -338,6 +338,18 @@ struct StationTheme {
 
     var gradient: LinearGradient {
         LinearGradient(colors: [primary, secondary], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    /// 页面背景色段（0.1.24）：皆您电台 Radio On-U 的台标是红黄绿圆徽，
+    /// 单色采样会把背景压成一片金黄，这里改回红→黄→绿三段渐变；
+    /// 其余电台仍为主/辅两色。
+    var backgroundColors: [Color] {
+        if logoAsset == "radio-on-u" {
+            return [Color(red: 0.60, green: 0.12, blue: 0.12),
+                    Color(red: 0.72, green: 0.55, blue: 0.16),
+                    Color(red: 0.14, green: 0.42, blue: 0.22)]
+        }
+        return [primary, secondary]
     }
 }
 

@@ -16,6 +16,12 @@ struct ContentView: View {
     @State private var focusChromeVisible = true
     @State private var focusChromeWorkItem: DispatchWorkItem?
     @State private var showOnboarding = false
+    /// 0.1.24 自动沉浸：默认模式识别中约 4s 无触摸自动隐藏右上状态/按钮与底部暂停，
+    /// 左上品牌保留；点屏呼回并重新计时。
+    @State private var autoChromeVisible = true
+    @State private var autoChromeWorkItem: DispatchWorkItem?
+    /// 0.1.24 首次安装/基础包未就绪：直接进入资源包下载页。
+    @State private var showFirstLaunchPack = false
 
     /// 窗口尺寸分档（分屏/侧拉/旋转自适应，借鉴 ViceFrequency 0.3.4）：
     /// compact=侧拉小窗或三分屏，medium=半屏，regular=全屏/大半屏。
@@ -87,6 +93,7 @@ struct ContentView: View {
     /// 当前背景是否浅底（方案 2 图标底色含白/黄/橙）：决定正文深浅字。
     private var isLightBackground: Bool {
         if focusMode { return false }
+        if showIdleArtwork { return false }
         switch settings.backgroundMode {
         case .station: return stationTheme.isLightBackground
         case .preset: return false
@@ -166,7 +173,29 @@ struct ContentView: View {
     /// 顶栏/浮动按钮 chrome 是否可见（11/21）：非专注常显；
     /// 专注模式进入后显示 3s 再淡出，点屏只切换 chrome 显隐，
     /// 退出专注只走顶栏眼睛按钮。
-    private var chromeVisible: Bool { !focusMode || focusChromeVisible }
+    private var chromeVisible: Bool {
+        if focusMode { return focusChromeVisible }
+        // 0.1.24 自动沉浸：非专注模式识别中由自动隐藏计时控制；待机/关闭开关时常显。
+        if viewModel.isRecognizing, settings.autoImmersive { return autoChromeVisible }
+        return true
+    }
+
+    /// 待机（未识别）时铺 GTA6 元素底图（0.1.24）：仅电台背景模式且非专注。
+    private var showIdleArtwork: Bool {
+        !viewModel.isRecognizing && !focusMode && settings.backgroundMode == .station
+            && UIImage(named: "idle-gta6-artwork") != nil
+    }
+
+    private func scheduleAutoChromeFade() {
+        autoChromeWorkItem?.cancel()
+        guard !focusMode, viewModel.isRecognizing, settings.autoImmersive else { return }
+        let item = DispatchWorkItem { [self] in
+            guard !focusMode else { return }
+            withAnimation(.easeInOut(duration: 0.5)) { autoChromeVisible = false }
+        }
+        autoChromeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: item)
+    }
 
     private func scheduleFocusChromeFade() {
         focusChromeWorkItem?.cancel()
@@ -185,10 +214,17 @@ struct ContentView: View {
             focusChromeVisible = true
         }
         if enabled {
+            autoChromeWorkItem?.cancel()
+            autoChromeWorkItem = nil
+            autoChromeVisible = true
             scheduleFocusChromeFade()
         } else {
             focusChromeWorkItem?.cancel()
             focusChromeWorkItem = nil
+            if viewModel.isRecognizing, settings.autoImmersive {
+                autoChromeVisible = true
+                scheduleAutoChromeFade()
+            }
         }
     }
 
@@ -206,6 +242,20 @@ struct ContentView: View {
                 let useSplitLayout = isLandscape && size.width >= 760
                 ZStack {
                     immersiveBackground
+                    if showIdleArtwork, let idleImage = UIImage(named: "idle-gta6-artwork") {
+                        GeometryReader { g in
+                            Image(uiImage: idleImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: g.size.width, height: g.size.height)
+                                .clipped()
+                                .overlay(Color.black.opacity(0.42))
+                        }
+                        .ignoresSafeArea(.all)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                        .animation(.easeInOut(duration: 0.5), value: viewModel.isRecognizing)
+                    }
                     Group {
                         if useSplitLayout {
                             landscapeLayout(size: size)
@@ -236,6 +286,19 @@ struct ContentView: View {
                             } else {
                                 focusChromeWorkItem?.cancel()
                                 focusChromeWorkItem = nil
+                            }
+                        } else if viewModel.isRecognizing, settings.autoImmersive {
+                            // 0.1.24 自动沉浸：chrome 隐藏时点屏先呼回并重新计时；
+                            // 已显示时点屏保持原有的菜单开合。
+                            if !autoChromeVisible {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    autoChromeVisible = true
+                                }
+                                scheduleAutoChromeFade()
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    menuToggled.toggle()
+                                }
                             }
                         } else {
                             withAnimation(.easeInOut(duration: 0.25)) {
@@ -280,17 +343,48 @@ struct ContentView: View {
                 }
             }
             .onAppear {
-                if !settings.hasSeenOnboarding {
+                // 0.1.24：首次安装/基础包未就绪时直接进资源包下载页；
+                // 基础包就绪后才走原有首次引导。
+                let state = resourcePackManager.basePackState
+                let baseReady = (state == .ready || state == .needsUpdate)
+                if !baseReady, !settings.hasSeenOnboarding {
+                    showFirstLaunchPack = true
+                } else if !settings.hasSeenOnboarding {
                     showOnboarding = true
                 }
             }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingView()
             }
+            .fullScreenCover(isPresented: $showFirstLaunchPack) {
+                NavigationStack {
+                    ResourcePackView()
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                Button("跳过") {
+                                    showFirstLaunchPack = false
+                                    if !settings.hasSeenOnboarding {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                                            showOnboarding = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
             .onChange(of: viewModel.isRecognizing) { recognizing in
                 // 开始识别自动收起菜单，停止后菜单常显。
                 if recognizing {
                     withAnimation(.easeInOut(duration: 0.25)) { menuToggled = false }
+                    if !focusMode, settings.autoImmersive {
+                        autoChromeVisible = true
+                        scheduleAutoChromeFade()
+                    }
+                } else {
+                    autoChromeWorkItem?.cancel()
+                    autoChromeWorkItem = nil
+                    autoChromeVisible = true
                 }
             }
         }
@@ -304,7 +398,7 @@ struct ContentView: View {
         }
         switch settings.backgroundMode {
         case .station:
-            return [stationTheme.primary, stationTheme.secondary]
+            return stationTheme.backgroundColors
         case .preset:
             return settings.backgroundPreset.gradientColors
         case .custom:
@@ -371,18 +465,27 @@ struct ContentView: View {
                 // 左品牌半透明胶囊（15）：tracking 0.5、高度 44；
                 // 小窗只留波形图标（居中布局的台标/台名也隐藏）。
                 HStack(spacing: 8) {
-                    // 0.1.16 品牌胶囊美化：波形放进主题色小圆徽，顶栏与胶囊
-                    // 一起吃主题色描边（毛玻璃 + 主题色渐变描边，见 chromeCapsule）。
-                    Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .heavy))
-                        .foregroundColor(accentOnBackground)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(accentOnBackground.opacity(
-                            isLightBackground ? 0.16 : 0.22)))
-                        .overlay(Circle().strokeBorder(
-                            accentOnBackground.opacity(0.55), lineWidth: 1))
+                    // 0.1.24：顶栏品牌改回「APP logo + Vice Radio」（应用显示名不变）。
+                    if let appLogo = UIImage(named: "app-logo") {
+                        Image(uiImage: appLogo)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 26, height: 26)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(accentOnBackground.opacity(0.55), lineWidth: 1))
+                    } else {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundColor(accentOnBackground)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(accentOnBackground.opacity(
+                                isLightBackground ? 0.16 : 0.22)))
+                            .overlay(Circle().strokeBorder(
+                                accentOnBackground.opacity(0.55), lineWidth: 1))
+                    }
                     if !compact {
-                        Text("Vice Video")
+                        Text("Vice Radio")
                             .font(.subheadline.weight(.bold))
                             .tracking(0.5)
                             .lineLimit(1)
@@ -404,6 +507,10 @@ struct ContentView: View {
                 .padding(.horizontal, compact ? 10 : 12)
                 .frame(height: 44)
                 .background(chromeCapsule())
+                // 0.1.24：默认模式左上品牌常显（自动沉浸只藏右上状态/按钮），
+                // 专注模式仍随 chrome 一起淡出。
+                .opacity(focusMode ? (chromeVisible ? 1 : 0) : 1)
+                .allowsHitTesting(focusMode ? chromeVisible : true)
                 Spacer(minLength: 0)
                 // 异常/准备胶囊（9）：正在准备时带 ProgressView。
                 if let notice = statusNotice {
@@ -424,6 +531,8 @@ struct ContentView: View {
                             VicePalette.sunsetOrange.opacity(0.28)))
                         .overlay(Capsule().strokeBorder(
                             VicePalette.sunsetOrange.opacity(0.55), lineWidth: 1))
+                        .opacity(chromeVisible ? 1 : 0)
+                        .allowsHitTesting(chromeVisible)
                 }
                 // 状态圆点 + 11pt 小字（8）；异常胶囊在场时省小字防小窗溢出。
                 HStack(spacing: 6) {
@@ -438,6 +547,8 @@ struct ContentView: View {
                             .fixedSize()
                     }
                 }
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
                 // 右按钮半透明胶囊（15）：高度 44，小窗按钮收窄。
                 HStack(spacing: compact ? 2 : 4) {
                     chromeButton(icon: centeredLayout ? "rectangle.split.2x1" : "text.aligncenter",
@@ -471,6 +582,8 @@ struct ContentView: View {
                 .padding(.horizontal, compact ? 6 : 8)
                 .frame(height: 44)
                 .background(chromeCapsule())
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
             }
             Spacer()
         }
@@ -480,10 +593,7 @@ struct ContentView: View {
         // 右上按钮胶囊紧贴电量/Wi-Fi；改为 状态栏安全区 + 12pt
         // （iPad 全屏 24+12=36，胶囊 36…80），两行之间留出呼吸间距。
         .padding(.top, systemTopInset + 12)
-        // 专注模式 chrome 3s 淡出、点屏只切换显隐（11/21）；淡出后不拦截点按，
-        // 点按落到主布局切换 chrome，退出专注只走眼睛按钮（见 onTapGesture）。
-        .opacity(chromeVisible ? 1 : 0)
-        .allowsHitTesting(chromeVisible)
+        // 0.1.24：chrome 显隐下放到各分组（左上品牌默认模式常显），外层不再整体隐藏。
         .animation(.easeInOut(duration: 0.4), value: chromeVisible)
     }
 
@@ -1179,6 +1289,15 @@ private struct ImmersiveBackgroundView: View, Equatable {
 
 /// 前/当前/后三行字幕。行切换用弹簧上移+渐隐，
 /// 前后行预留最小高度避免布局跳动；内容不变时父视图刷新不重绘本面板。
+/// 当前句在滚动视口里的中轴位置（0.1.24 手动滑回当前句时自动恢复跟随用）。
+private struct CurrentRowMidYKey: PreferenceKey {
+    static var defaultValue: CGFloat = .greatestFiniteMagnitude
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next != .greatestFiniteMagnitude { value = next }
+    }
+}
+
 private struct SubtitlePanelView: View, Equatable {
     let currentLine: SubtitleLine?
     /// 当前句之前的歌词（0.1.23 歌词流）：音乐取同轨前句、电台取跨轨历史、警用取历史。
@@ -1208,6 +1327,8 @@ private struct SubtitlePanelView: View, Equatable {
     @State private var historyPinned = true
     /// 非跟随期间有新的当前句到达（右下角按钮改文案提示）。
     @State private var historyHasUnread = false
+    /// 0.1.24 浏览历史 8s 无操作自动平滑回当前句。
+    @State private var autoReturnWorkItem: DispatchWorkItem?
 
     /// 显式 Equatable：含 @State，合成不再可用；@State 两项不参与比较。
     static func == (lhs: SubtitlePanelView, rhs: SubtitlePanelView) -> Bool {
@@ -1241,6 +1362,14 @@ private struct SubtitlePanelView: View, Equatable {
         }
     }
 
+    /// 歌词视口高度（0.1.24 加高）：上下各能露出约两句相邻歌词，
+    /// 切换时上滑距离与淡入淡出层次更清楚。
+    private var lyricHeight: CGFloat { sideSlotHeight * 5 + 24 }
+
+    /// 当前句锚点（0.1.24）：整块中心略高于视口中线（42%），
+    /// 给中文 2 行 + 英文 2 行的当前句留足下方空间，英文行不进底部淡出带。
+    private let lyricAnchor = UnitPoint(x: 0.5, y: 0.42)
+
     /// 歌词流行模型：带当前态与距当前句的距离（决定缩放/透明度/模糊梯度）。
     private struct LyricRow: Identifiable {
         let id: Int64
@@ -1249,10 +1378,17 @@ private struct SubtitlePanelView: View, Equatable {
         let distance: Int
     }
 
+    /// 纯音乐占位文本（0.1.24）：上游整轨把「纯音乐，请欣赏」铺成多条 cue，
+    /// 渲染层把非当前句的占位行合并掉，只留一条；其余歌词不受影响。
+    private static let placeholderText = "纯音乐，请欣赏"
+
     private var lyricRows: [LyricRow] {
         var items = pastLines
         if let currentLine { items.append(currentLine) }
         if !policeMode { items.append(contentsOf: upcomingLines) }
+        items = items.filter {
+            $0.id == currentLine?.id || $0.textZH != Self.placeholderText
+        }
         let curIdx = items.firstIndex(where: { $0.id == currentLine?.id }) ?? 0
         return items.enumerated().map { idx, line in
             LyricRow(id: line.id, line: line,
@@ -1263,8 +1399,7 @@ private struct SubtitlePanelView: View, Equatable {
     var body: some View {
         VStack(alignment: alignment, spacing: compactHeight ? 14 : 20) {
             if let currentLine, !focusMode, !compactHeight {
-                // 0.1.23 音乐播放器式歌词流：当前句居中，上下句按距离淡出，
-                // 新句到达弹簧滚动；可上下滑动翻看前后歌词。
+                // 0.1.23 音乐播放器式歌词流；0.1.24 加高视口、锚点上移、行高解耦。
                 lyricScrollView
                     .frame(height: lyricHeight)
             } else if let currentLine {
@@ -1289,18 +1424,11 @@ private struct SubtitlePanelView: View, Equatable {
                 historyHasUnread = false
             }
         }
-        .onChange(of: currentLine?.contentID) { _ in
-            // 换轨（曲目/电台/警用新会话）时恢复自动跟随当前句。
-            historyPinned = true
-            historyHasUnread = false
-        }
     }
 
-    /// 歌词流视口高度：约三行窗口（当前句居中 + 上下相邻句各露一行）。
-    private var lyricHeight: CGFloat { sideSlotHeight * 3 + 8 }
-
-    /// 统一歌词滚动区（0.1.23）：民用/警用同一组件、同一排版与滚动动效。
-    /// 默认跟随当前句居中；用户拖动即暂停跟随，右下角给「回到当前」按钮。
+    /// 统一歌词滚动区（0.1.23 重做，0.1.24 调整视口/锚点/跟随回弹）。
+    /// 默认跟随当前句；用户拖动即暂停，右下角给「回到当前」按钮；
+    /// 松手 8s 无操作自动平滑滚回；手动滑回当前句附近也恢复跟随。
     private var lyricScrollView: some View {
         let rows = lyricRows
         let currentID = currentLine?.id
@@ -1308,34 +1436,61 @@ private struct SubtitlePanelView: View, Equatable {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: alignment, spacing: 14) {
+                        VStack(alignment: alignment, spacing: 16) {
                             ForEach(rows) { row in
                                 subtitleText(for: row.line,
                                              isCurrent: row.isCurrent,
                                              distance: row.distance)
+                                    .background(
+                                        GeometryReader { g in
+                                            Color.clear.preference(
+                                                key: CurrentRowMidYKey.self,
+                                                value: row.isCurrent
+                                                    ? g.frame(in: .named("lyricScroll")).midY
+                                                    : .greatestFiniteMagnitude)
+                                        }
+                                    )
                                     .id(row.id)
+                                    // 仅对非布局属性（缩放/透明/模糊）做插值，
+                                    // 行高即时落定，scrollTo 目标不再漂移。
                                     .animation(.easeInOut(duration: 0.42),
                                                value: currentID)
                             }
                         }
                         .frame(maxWidth: .infinity,
                                alignment: centered ? .center : .leading)
-                        // 首尾各留半屏，首句/末句也能滚到视口正中。
+                        // 首尾各留半屏，首句/末句也能滚到视口中心区。
                         .padding(.vertical, lyricHeight * 0.5)
                         .padding(.trailing, 6)
                     }
+                    .coordinateSpace(name: "lyricScroll")
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6)
                             .onChanged { _ in
+                                autoReturnWorkItem?.cancel()
+                                autoReturnWorkItem = nil
                                 if historyPinned { historyPinned = false }
                             }
+                            .onEnded { _ in
+                                scheduleAutoReturn(proxy: proxy)
+                            }
                     )
+                    .onPreferenceChange(CurrentRowMidYKey.self) { midY in
+                        // 0.1.24：手动滑到当前句附近（视口锚点 ±26pt）恢复跟随。
+                        guard !historyPinned, midY != .greatestFiniteMagnitude else { return }
+                        if abs(midY - lyricHeight * lyricAnchor.y) < 26 {
+                            autoReturnWorkItem?.cancel()
+                            autoReturnWorkItem = nil
+                            historyPinned = true
+                            historyHasUnread = false
+                        }
+                    }
                     .mask(
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0.0),
-                                .init(color: .black, location: 0.14),
-                                .init(color: .black, location: 0.86),
+                                .init(color: .black, location: 0.10),
+                                .init(color: .black, location: 0.90),
                                 .init(color: .clear, location: 1.0)
                             ],
                             startPoint: .top, endPoint: .bottom))
@@ -1343,16 +1498,18 @@ private struct SubtitlePanelView: View, Equatable {
                         // 等一帧布局完成再定位，避免首次进入贴错位置。
                         DispatchQueue.main.async {
                             if let currentID {
-                                proxy.scrollTo(currentID, anchor: .center)
+                                proxy.scrollTo(currentID, anchor: lyricAnchor)
                             }
                         }
                     }
                     .onChange(of: currentID) { newID in
                         if historyPinned {
-                            if let newID {
-                                withAnimation(.spring(response: 0.55,
+                            guard let newID else { return }
+                            // 延后到下一次布局后再滚，目标行高已落定，停位准确。
+                            DispatchQueue.main.async {
+                                withAnimation(.spring(response: 0.60,
                                                       dampingFraction: 0.86)) {
-                                    proxy.scrollTo(newID, anchor: .center)
+                                    proxy.scrollTo(newID, anchor: lyricAnchor)
                                 }
                             }
                         } else if !historyHasUnread {
@@ -1360,23 +1517,29 @@ private struct SubtitlePanelView: View, Equatable {
                         }
                     }
                     .onChange(of: currentLine?.contentID) { _ in
-                        // 换轨时恢复跟随并立即定位到新轨当前句（不带动画）。
-                        historyPinned = true
-                        historyHasUnread = false
-                        DispatchQueue.main.async {
-                            if let currentID {
-                                proxy.scrollTo(currentID, anchor: .center)
+                        // 0.1.24：换轨只在跟随状态下立即定位；浏览历史中换轨
+                        // 不强拉，只把右下按钮改为「有新播报 · 回到当前」。
+                        if historyPinned {
+                            historyHasUnread = false
+                            DispatchQueue.main.async {
+                                if let currentID {
+                                    proxy.scrollTo(currentID, anchor: lyricAnchor)
+                                }
                             }
+                        } else if !historyHasUnread {
+                            historyHasUnread = true
                         }
                     }
                     if !historyPinned {
                         Button {
+                            autoReturnWorkItem?.cancel()
+                            autoReturnWorkItem = nil
                             historyPinned = true
                             historyHasUnread = false
                             if let currentID {
-                                withAnimation(.spring(response: 0.5,
+                                withAnimation(.spring(response: 0.55,
                                                       dampingFraction: 0.88)) {
-                                    proxy.scrollTo(currentID, anchor: .center)
+                                    proxy.scrollTo(currentID, anchor: lyricAnchor)
                                 }
                             }
                         } label: {
@@ -1393,16 +1556,6 @@ private struct SubtitlePanelView: View, Equatable {
                     }
                 }
             }
-            if rows.count >= 2, historyPinned {
-                Text(policeMode ? "上下滑动看历史" : "上下滑动看歌词")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(foreground.opacity(0.45))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(
-                        (isLightBackground ? Color.white : Color.black).opacity(0.22)))
-                    .allowsHitTesting(false)
-            }
         }
         // 离开警用 / 列表清空时复位跟随态。
         .onChange(of: policeMode) { mode in
@@ -1417,6 +1570,27 @@ private struct SubtitlePanelView: View, Equatable {
                 historyHasUnread = false
             }
         }
+        .onDisappear {
+            autoReturnWorkItem?.cancel()
+            autoReturnWorkItem = nil
+        }
+    }
+
+    /// 0.1.24：浏览历史松手后 8s 无操作，自动平滑滚回当前句并恢复跟随。
+    private func scheduleAutoReturn(proxy: ScrollViewProxy) {
+        autoReturnWorkItem?.cancel()
+        let id = currentLine?.id
+        let anchor = lyricAnchor
+        let item = DispatchWorkItem { [self] in
+            guard !historyPinned else { return }
+            withAnimation(.spring(response: 0.60, dampingFraction: 0.88)) {
+                if let id { proxy.scrollTo(id, anchor: anchor) }
+            }
+            historyPinned = true
+            historyHasUnread = false
+        }
+        autoReturnWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: item)
     }
 
     /// 前奏/等待首句视图（0.1.23）：识别到歌曲但首句未到时，像音乐播放器那样
@@ -1484,13 +1658,14 @@ private struct SubtitlePanelView: View, Equatable {
         .accessibilityHidden(true)
     }
 
-    /// 单行歌词（0.1.23 重做）：当前句字号加粗保持原样；上下句按距当前句的
-    /// 距离做字号/透明度/轻微模糊梯度（音乐播放器式淡入淡出），同距离样式一致。
+    /// 单行歌词（0.1.24 调整）：字号固定为基准，上下句改用 scaleEffect
+    /// 做视觉缩放（不改变布局高度，滚动停位稳定）；透明度/轻微模糊梯度保留；
+    /// 上滑时整行随弹簧滚上去，不再“原地突然变小变淡”。
     @ViewBuilder
     private func subtitleText(for line: SubtitleLine, isCurrent: Bool,
                               distance: Int = 0) -> some View {
         let d = isCurrent ? 0 : max(1, distance)
-        // 相邻句 0.86 倍（原 0.74 偏小），越远越小，最小 0.76。
+        // 相邻句 0.86 倍，越远越小，最小 0.76（只缩放视觉，不改字号/行高）。
         let scale: Double = isCurrent ? 1.0 : max(0.76, 0.86 - Double(d - 1) * 0.025)
         // 相邻句 0.62 透明，越远越淡，最小 0.26；当前句满亮。
         let rowOpacity: Double = isCurrent ? 1.0 : max(0.26, 0.62 - Double(d - 1) * 0.10)
@@ -1501,12 +1676,12 @@ private struct SubtitlePanelView: View, Equatable {
         VStack(alignment: alignment, spacing: isCurrent ? 8 : 4) {
             if languageMode != .englishOnly, !line.textZH.isEmpty {
                 Text(line.textZH)
-                    .font(.system(size: fontSize * 1.10 * scale,
+                    .font(.system(size: fontSize * 1.10,
                                   weight: isCurrent ? .bold : .regular))
                     // 当前行最多 4 行、放不下缩到 0.8（5）。
                     .lineLimit(isCurrent ? 4 : sideLineLimit)
                     .minimumScaleFactor(isCurrent ? 0.8 : 1)
-                    .lineSpacing(fontSize * scale * 0.20)
+                    .lineSpacing(fontSize * 0.20)
                     .multilineTextAlignment(textAlignment)
                     .foregroundColor(foreground)
                     .shadow(color: (isLightBackground ? Color.white : Color.black)
@@ -1514,7 +1689,7 @@ private struct SubtitlePanelView: View, Equatable {
             }
             if languageMode != .chineseOnly, !line.textEN.isEmpty {
                 Text(line.textEN)
-                    .font(.system(size: fontSize * 0.82 * scale,
+                    .font(.system(size: fontSize * 0.82,
                                   weight: isCurrent ? .semibold : .regular,
                                   design: .rounded))
                     // 双语当前行英文限 2 行（22），纯英文仍 4 行；
@@ -1523,15 +1698,16 @@ private struct SubtitlePanelView: View, Equatable {
                                ? (languageMode == .bilingual ? 2 : 4)
                                : sideLineLimit)
                     .minimumScaleFactor(isCurrent ? 0.8 : 1)
-                    .lineSpacing(fontSize * scale * 0.16)
+                    .lineSpacing(fontSize * 0.16)
                     .multilineTextAlignment(textAlignment)
                     .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
             }
         }
-        .opacity(rowOpacity)
-        .blur(radius: blurRadius)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+        .scaleEffect(scale, anchor: centered ? .center : .leading)
+        .opacity(rowOpacity)
+        .blur(radius: blurRadius)
     }
 }
 

@@ -190,7 +190,7 @@ final class SubtitleViewModel: ObservableObject {
                 // 锁屏（0.1.16）：识别期间禁用自动锁屏（原 2 分钟自动锁屏打断外放监听），
                 // 停止/启动失败/权限被拒/准备失败时一律恢复，避免退出识别后仍常亮。
                 self.setIdleTimerDisabled(true)
-                self.diagnosticLog.log("ENGINE", "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道")
+                self.diagnosticLog.log("ENGINE", "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道 参数 silenceDb=-70 minVotes=9 margin=1.55 micGain=4.0 coast=12s policy=autoAdaptive")
                 self.statusText = self.engineKind == .mock
                     ? "演示识别中（Mock 引擎，麦克风电平为真实输入）"
                     : "识别中"
@@ -439,10 +439,17 @@ final class SubtitleViewModel: ObservableObject {
             let candidates = title.map {
                 subtitleStores[.radio]?.stations(forSongTitle: $0) ?? []
             } ?? []
-            let chosen = candidates.count == 1
-                ? candidates.first
-                : candidates.first { $0 == lastRadioStationEN }
-                    ?? candidates.first
+            // 0.1.24 跨台同名平局（baby/candy/forever_more/dance_with_me）：
+            // 候选 >1 且上一确认电台不在候选里时不任意取第一个（Candy 被
+            // 错标 Flash FM），宁可暂不标台，等 DJ 串场/ident 补回。
+            let chosen: String?
+            if candidates.count == 1 {
+                chosen = candidates.first
+            } else if let last = lastRadioStationEN, candidates.contains(last) {
+                chosen = last
+            } else {
+                chosen = nil
+            }
             if let chosen {
                 let split = StationNames.splitName(english: chosen, chinese: nil)
                 displayEN = split.en

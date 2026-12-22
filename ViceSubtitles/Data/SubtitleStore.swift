@@ -332,6 +332,9 @@ final class SubtitleStore {
         // 0.1.19 真机日志补：Radio On-U 两首未映射导致电台闪烁未知。
         "frontline_dub": ["Radio On-U"],
         "caught_you_in_a_lie": ["Radio On-U"],
+        // 0.1.24：交响乐 FM 纯音乐（轨 114）标题无 symphonyfm_ 前缀也无 DJ
+        // 串场 slug，官方曲目表明确归属 Symphony FM（Rio 核查）。
+        "mozart_sinfonia_concertante": ["Symphony FM"],
     ]
 
     /// 后台预热歌曲→电台映射：首次构建要扫 radio speech 3417 行，

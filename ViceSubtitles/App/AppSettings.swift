@@ -191,11 +191,18 @@ final class AppSettings: ObservableObject {
         static let hasSeenOnboarding = "settings.hasSeenOnboarding"
         static let recognitionSource = "settings.recognitionSource"
         static let stationFilterEN = "settings.stationFilterEN"
+        // 0.1.24 自动沉浸：识别中约 4s 无触摸自动隐藏右上状态/按钮与底部暂停。
+        static let autoImmersive = "settings.autoImmersive"
     }
 
     /// 字幕字号（英文行基准，中文行按比例缩放）。范围见 fontSizeRange。
     @Published var fontSize: Double {
         didSet { UserDefaults.standard.set(fontSize, forKey: Keys.fontSize) }
+    }
+
+    /// 自动沉浸（0.1.24，默认开）：识别中 4s 无触摸自动隐藏右上状态/按钮与底部暂停。
+    @Published var autoImmersive: Bool {
+        didSet { UserDefaults.standard.set(autoImmersive, forKey: Keys.autoImmersive) }
     }
 
     @Published var appearance: AppearanceMode {
@@ -266,6 +273,7 @@ final class AppSettings: ObservableObject {
             hexString: defaults.string(forKey: Keys.customBackgroundHex) ?? "")
             ?? Color(red: 0.16, green: 0.04, blue: 0.28)
         hasSeenOnboarding = defaults.bool(forKey: Keys.hasSeenOnboarding)
+        autoImmersive = defaults.object(forKey: Keys.autoImmersive) as? Bool ?? true
         recognitionSource = RecognitionSource(
             rawValue: defaults.string(forKey: Keys.recognitionSource) ?? "") ?? .all
         let storedFilter = defaults.string(forKey: Keys.stationFilterEN)?
