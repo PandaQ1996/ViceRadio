@@ -200,6 +200,11 @@ struct XboxP0View: View {
             }
             HStack(spacing: 12) {
                 Button {
+                    // 识别中（尤其是麦克风识别）会占用 AVAudioSession，先停止再建连；
+                    // 否则 WebRTC 音频输出单元配置会失败（OSStatus 2003329396 / -10851）。
+                    if viewModel.isRecognizing {
+                        viewModel.stopRecognition()
+                    }
                     xbox.connectAndStream()
                 } label: {
                     Label("连接主机（只取音频）", systemImage: "antenna.radiowaves.left.and.right")
@@ -261,6 +266,9 @@ struct XboxP0View: View {
                 }
             }
             Text("识别状态：\(viewModel.statusText)")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+            Text("已连接串流时，主界面底部「开始识别」也会自动使用 Xbox 串流音频（不再走 iPad 麦克风）；主界面识别中会显示「Xbox 串流电平 / 识别中（Xbox 串流音频）」。未连接串流时主界面仍使用 iPad 麦克风。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
             if let station = viewModel.stationName, !station.isEmpty {

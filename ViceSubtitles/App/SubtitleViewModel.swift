@@ -91,7 +91,10 @@ final class SubtitleViewModel: ObservableObject {
     private let audioCapture = AudioCapture()
     /// 0.2.0 P0：本次（或下次 beginCapture）是否使用 Xbox 串流音频；xboxAudioActive 表示当前正以 Xbox 音频识别。
     private var xboxSourceRequested = false
-    private var xboxAudioActive = false
+    /// 当前识别是否使用 Xbox 串流音频（公开只读，主界面用于显示真实音频源）。
+    @Published private(set) var xboxAudioActive = false
+    /// 主界面显示用：当前正在以 Xbox 串流音频识别。
+    var isUsingXboxAudio: Bool { isRecognizing && xboxAudioActive }
     private var engine: RecognitionEngine?
     /// 后台 prepare 进行中（防重复点开始；prepare 含警用库挂载）。
     private var isPreparing = false
@@ -112,8 +115,12 @@ final class SubtitleViewModel: ObservableObject {
         }
     }
 
+    /// 主界面「开始识别」：已连接 Xbox 串流时自动改用串流音频；未连接仍使用 iPad 麦克风。
+    /// （此前固定走麦克风，导致连接串流后在主界面点开始仍是麦克风在听电视外放；
+    /// 2026-12-23 日志：串流期间开始识别走了 AVAudioSessionCategoryRecord + MicrophoneBuiltIn。）
     func startRecognition() {
-        startRecognition(source: .microphone)
+        let source: RecognitionAudioSource = XboxStreamController.shared.isStreaming ? .xboxStream : .microphone
+        startRecognition(source: source)
     }
 
     /// 0.2.0 P0：source = .xboxStream 时用 Xbox xHome 串流音频（XboxPCMSink）代替麦克风，

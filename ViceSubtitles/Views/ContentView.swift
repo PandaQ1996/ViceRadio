@@ -1295,9 +1295,10 @@ struct ContentView: View {
     private var levelMeterRow: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Image(systemName: "mic.fill")
+                Image(systemName: viewModel.isUsingXboxAudio ? "waveform" : "mic.fill")
                     .foregroundColor(viewModel.isRecognizing ? accentOnBackground : .secondary)
-                Text(viewModel.isRecognizing ? "麦克风电平" : "未采集")
+                Text(viewModel.isUsingXboxAudio ? "Xbox 串流电平"
+                     : (viewModel.isRecognizing ? "麦克风电平" : "未采集"))
                     .font(.footnote.weight(.medium))
                 Text("\(Int(viewModel.inputLevel * 100))%")
                     .font(.footnote.monospacedDigit())

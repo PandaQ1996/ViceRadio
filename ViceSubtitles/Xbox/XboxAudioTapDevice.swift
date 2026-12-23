@@ -103,13 +103,20 @@ final class XboxAudioTapDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
         if unit != nil { return true }
         let session = AVAudioSession.sharedInstance()
         do {
-            // mixWithOthers：静音播放不打断 iPad 上其他 App 的音频。
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setPreferredSampleRate(Self.playoutSampleRate)
-            try session.setPreferredIOBufferDuration(0.005)
-            try session.setActive(true)
+            try configurePlayoutSession(session)
         } catch {
-            DiagnosticLog.shared.log("XBOX-AUDIO", "音频会话配置失败：\(error.localizedDescription)")
+            let ns = error as NSError
+            DiagnosticLog.shared.log("XBOX-AUDIO",
+                "音频会话配置失败：domain=\(ns.domain) code=\(ns.code) \(ns.localizedDescription)；释放会话占用后重试")
+            // 常见于上一次麦克风识别或上一会话仍占用 AVAudioSession（setCategory 返回 'what' 2003329396）。
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            do {
+                try configurePlayoutSession(session)
+            } catch {
+                let ns2 = error as NSError
+                DiagnosticLog.shared.log("XBOX-AUDIO",
+                    "音频会话重试仍失败：domain=\(ns2.domain) code=\(ns2.code) \(ns2.localizedDescription)")
+            }
         }
 
         var desc = AudioComponentDescription(componentType: kAudioUnitType_Output,
@@ -153,6 +160,14 @@ final class XboxAudioTapDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
             "输出单元就绪：48 kHz 立体声 → tap（22050 Hz 单声道），设备采样率 \(Int(session.sampleRate)) Hz，"
             + "缓冲 \(String(format: "%.1f", session.ioBufferDuration * 1000)) ms")
         return true
+    }
+
+    /// 串流取数的音频会话：只用播放类 + 混音（静音输出，不打断其他 App 音频）。
+    private func configurePlayoutSession(_ session: AVAudioSession) throws {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setPreferredSampleRate(Self.playoutSampleRate)
+        try session.setPreferredIOBufferDuration(0.005)
+        try session.setActive(true)
     }
 
     var isPlaying: Bool { playing }
