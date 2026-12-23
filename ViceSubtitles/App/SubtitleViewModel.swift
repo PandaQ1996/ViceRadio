@@ -16,6 +16,12 @@ enum EngineKind: String, CaseIterable, Identifiable {
     }
 }
 
+/// 识别音频输入源（0.2.0 P0）：麦克风（现有）/ Xbox 串流（xHome 只取音频，实验性）。
+enum RecognitionAudioSource {
+    case microphone
+    case xboxStream
+}
+
 /// 主界面状态与识别流水线编排：
 /// AudioCapture(PCM 帧) -> RecognitionEngine(匹配事件)
 /// -> SubtitleStore(按 library+trackN+offset 查字幕) -> UI。
@@ -83,6 +89,9 @@ final class SubtitleViewModel: ObservableObject {
     // MARK: - 组件
 
     private let audioCapture = AudioCapture()
+    /// 0.2.0 P0：本次（或下次 beginCapture）是否使用 Xbox 串流音频；xboxAudioActive 表示当前正以 Xbox 音频识别。
+    private var xboxSourceRequested = false
+    private var xboxAudioActive = false
     private var engine: RecognitionEngine?
     /// 后台 prepare 进行中（防重复点开始；prepare 含警用库挂载）。
     private var isPreparing = false
@@ -104,7 +113,24 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     func startRecognition() {
+        startRecognition(source: .microphone)
+    }
+
+    /// 0.2.0 P0：source = .xboxStream 时用 Xbox xHome 串流音频（XboxPCMSink）代替麦克风，
+    /// 固定要求 C++ 指纹引擎且串流已就绪；停止识别时断开串流并删除主机会话（默认方案：不待机常连）。
+    func startRecognition(source: RecognitionAudioSource) {
         guard !isRecognizing, !isPreparing else { return }
+        if source == .xboxStream {
+            guard engineKind == .native else {
+                statusText = "Xbox 串流音频需使用 C++ 指纹引擎"
+                return
+            }
+            guard XboxStreamController.shared.isStreaming else {
+                statusText = "Xbox 串流尚未就绪，请先在 Xbox 串流页连接主机"
+                return
+            }
+        }
+        xboxSourceRequested = (source == .xboxStream)
         // 每次开始前重新定位字幕库：警用包常在 App 启动后才导入就绪，
         // 只靠 init/基础包状态变化刷新会漏掉 police store——引擎 prepare
         // 自己定位得到警用库能认出轨，UI 却无库可查、字幕/内容全空
@@ -152,6 +178,7 @@ final class SubtitleViewModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.engine === engine else { return }
                     self.isPreparing = false
+                    self.xboxSourceRequested = false
                     self.statusText = error.localizedDescription
                     self.diagnosticLog.log(
                         "ERROR", "引擎准备失败：\(error.localizedDescription)")
@@ -172,13 +199,51 @@ final class SubtitleViewModel: ObservableObject {
 
     private func beginCapture(engine: RecognitionEngine) {
         Task { @MainActor in
-            let granted = await self.audioCapture.requestPermission()
             // 权限弹窗期间用户可能已点停止（engine 被置空/换新），
             // 回来先确认还是同一个 engine，否则不要启动采集。
             guard self.engine === engine else {
                 engine.stop()
                 return
             }
+            // 0.2.0 P0：Xbox 串流音频源（xHome 只取音频）：不请求麦克风权限、不启动 AVAudioEngine，
+            // 直接把 tap 重采样后的 22050 Hz 单声道 PCM 喂给引擎。
+            if self.xboxSourceRequested {
+                self.xboxSourceRequested = false
+                guard self.engineKind == .native, XboxStreamController.shared.isStreaming else {
+                    self.isPreparing = false
+                    self.setIdleTimerDisabled(false)
+                    self.statusText = "Xbox 串流音频未就绪，已取消开始"
+                    self.diagnosticLog.log("ERROR", "Xbox 串流音频未就绪，取消开始识别")
+                    engine.stop()
+                    self.engine = nil
+                    return
+                }
+                XboxPCMSink.shared.setHandler { [weak engine] pcm, sampleRate in
+                    engine?.feed(pcm: pcm, sampleRate: sampleRate)
+                }
+                do {
+                    try engine.start()
+                    self.isPreparing = false
+                    self.isRecognizing = true
+                    self.xboxAudioActive = true
+                    self.setIdleTimerDisabled(true)
+                    self.diagnosticLog.log(
+                        "ENGINE",
+                        "识别已开始 音频源=Xbox 串流（xHome 只取音频，48kHz 立体声→重采样 22050Hz 单声道） 参数 \(self.captureParamLine())")
+                    self.statusText = "识别中（Xbox 串流音频）"
+                    self.observeInputLevel()
+                } catch {
+                    self.isPreparing = false
+                    self.setIdleTimerDisabled(false)
+                    XboxPCMSink.shared.setHandler(nil)
+                    engine.stop()
+                    self.engine = nil
+                    self.diagnosticLog.log("ERROR", "Xbox 串流音频启动识别失败：\(error.localizedDescription)")
+                    self.statusText = error.localizedDescription
+                }
+                return
+            }
+            let granted = await self.audioCapture.requestPermission()
             guard granted else {
                 self.isPreparing = false
                 self.setIdleTimerDisabled(false)
@@ -201,30 +266,9 @@ final class SubtitleViewModel: ObservableObject {
                 self.setIdleTimerDisabled(true)
                 // 0.1.25：日志记录本次实际生效的参数（五档预设 + 三滑杆 + 麦克风三滑杆），
                 // 不再写死旧值；排查时以日志中的参数为准。
-                let defaults = UserDefaults.standard
-                func param(_ key: String, _ fallback: Double) -> Double {
-                    (defaults.object(forKey: key) as? Double) ?? fallback
-                }
-                let presetRaw = defaults.string(forKey: "settings.sensitivityPreset")
-                    ?? RecognitionSensitivityPreset.extremePlus.rawValue
-                let presetName = RecognitionSensitivityPreset(rawValue: presetRaw)?.displayName
-                    ?? RecognitionSensitivityPreset.extremePlus.displayName
-                let safeMono = defaults.bool(forKey: "settings.micSafeMono")
-                let measurement = (defaults.object(forKey: "settings.micMeasurementMode") as? Bool) ?? true
-                let paramLine = String(
-                    format: "minVotes=%d margin=%.2f step=%dms micGain=%.1f silenceDb=%.0f syncOffset=%.0fms 灵敏度=%@ 麦策略=%@ 测量模式=%@ coast=12s",
-                    Int(param("settings.minVotes", 8).rounded()),
-                    param("settings.margin", 1.45),
-                    Int(param("settings.stepIntervalMs", 350).rounded()),
-                    param("settings.micGain", 3.5),
-                    param("settings.silenceDb", -78),
-                    param("settings.syncOffsetMs", 0),
-                    presetName,
-                    safeMono ? "安全单麦" : "自动多麦",
-                    measurement ? "开" : "关")
                 self.diagnosticLog.log(
                     "ENGINE",
-                    "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道 参数 \(paramLine)")
+                    "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道 参数 \(self.captureParamLine())")
                 self.statusText = self.engineKind == .mock
                     ? "演示识别中（Mock 引擎，麦克风电平为真实输入）"
                     : "识别中"
@@ -241,7 +285,38 @@ final class SubtitleViewModel: ObservableObject {
         }
     }
 
+    /// 本次生效的识别/麦克风参数格式化（0.1.25 起以日志中的参数为准）。
+    private func captureParamLine() -> String {
+        let defaults = UserDefaults.standard
+        func param(_ key: String, _ fallback: Double) -> Double {
+            (defaults.object(forKey: key) as? Double) ?? fallback
+        }
+        let presetRaw = defaults.string(forKey: "settings.sensitivityPreset")
+            ?? RecognitionSensitivityPreset.extremePlus.rawValue
+        let presetName = RecognitionSensitivityPreset(rawValue: presetRaw)?.displayName
+            ?? RecognitionSensitivityPreset.extremePlus.displayName
+        let safeMono = defaults.bool(forKey: "settings.micSafeMono")
+        let measurement = (defaults.object(forKey: "settings.micMeasurementMode") as? Bool) ?? true
+        return String(
+            format: "minVotes=%d margin=%.2f step=%dms micGain=%.1f silenceDb=%.0f syncOffset=%.0fms 灵敏度=%@ 麦策略=%@ 测量模式=%@ coast=12s",
+            Int(param("settings.minVotes", 8).rounded()),
+            param("settings.margin", 1.45),
+            Int(param("settings.stepIntervalMs", 350).rounded()),
+            param("settings.micGain", 3.5),
+            param("settings.silenceDb", -78),
+            param("settings.syncOffsetMs", 0),
+            presetName,
+            safeMono ? "安全单麦" : "自动多麦",
+            measurement ? "开" : "关")
+    }
+
     func stopRecognition() {
+        xboxSourceRequested = false
+        if xboxAudioActive {
+            xboxAudioActive = false
+            XboxPCMSink.shared.setHandler(nil)
+            XboxStreamController.shared.stopSession(reason: "识别停止")
+        }
         levelTimer?.invalidate()
         levelTimer = nil
         audioCapture.stop()
@@ -398,7 +473,7 @@ final class SubtitleViewModel: ObservableObject {
                    Date().timeIntervalSince(last) > 2.5, !self.isSubtitleGap {
                     self.isSubtitleGap = true
                 }
-                self.inputLevel = self.audioCapture.inputLevel
+                self.inputLevel = self.xboxAudioActive ? XboxPCMSink.shared.snapshot().level : self.audioCapture.inputLevel
                 self.levelLogTick += 1
                 if self.levelLogTick % 7 == 0 {
                     self.diagnosticLog.logInputLevel(

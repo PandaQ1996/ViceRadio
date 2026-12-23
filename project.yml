@@ -9,6 +9,8 @@
 #   ContentUnavailableView 等新 API，状态管理用 ObservableObject
 # - iPad only（TARGETED_DEVICE_FAMILY = 2）
 # - 零第三方依赖：SQLite 用系统 libsqlite3 C API，解压用系统 Compression 框架
+#   （例外：P0 实验分支 p0/xbox-xhome-audio 为 Xbox xHome 只取音频接入
+#    stasel/WebRTC 157.0.0 二进制 xcframework，仅此分支；合入主线前另行确认）
 
 name: ViceSubtitles
 
@@ -18,6 +20,13 @@ options:
     iOS: "16.0"
   createIntermediateGroups: true
   groupSortPosition: top
+
+# P0 实验分支：Xbox 串流（xHome）只取音频需要 WebRTC（BSD-3，stasel/WebRTC 打包的
+# Google WebRTC M157 xcframework，要求 iOS 15+；本工程部署目标 16.0）。
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    exactVersion: 157.0.0
 
 settings:
   base:
@@ -51,10 +60,13 @@ targets:
       properties:
         CFBundleDisplayName: Vice Video
         CFBundleName: Vice Video
-        CFBundleShortVersionString: "0.1.25"
-        CFBundleVersion: "26"
+        # P0 测试包：0.2.0(1)，单独测试 Release 资产交付，不占 0.1.25(26) 正式版本号。
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "1"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Video 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
+        # P0 实验分支：Xbox 串流（xHome）需访问本地网络连接同局域网主机（仅「设置 → Xbox 串流」内使用）。
+        NSLocalNetworkUsageDescription: Vice Video 的实验性 Xbox 串流功能需要访问本地网络，以连接同一局域网内的 Xbox 主机并获取串流音频（仅本机识别，不上传）。
         # 后台音频：切到后台/锁屏时继续采集麦克风识别
         UIBackgroundModes:
           - audio
@@ -121,6 +133,9 @@ targets:
       - sdk: AVFoundation.framework
       # 「发送给Rio」邮件反馈（Views/DiagnosticsView.swift）
       - sdk: MessageUI.framework
+      # P0 实验分支：WebRTC（stasel/WebRTC 157.0.0，Xbox xHome 只取音频）
+      # 应用目标默认 embed: true，会嵌入 WebRTC.framework 并加 codeSignOnCopy。
+      - package: WebRTC
 
 schemes:
   ViceSubtitles:
