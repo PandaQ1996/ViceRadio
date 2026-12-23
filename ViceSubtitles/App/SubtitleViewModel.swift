@@ -105,7 +105,7 @@ final class SubtitleViewModel: ObservableObject {
     private var xboxAutoStartPending = false
     private var engine: RecognitionEngine?
     /// 后台 prepare 进行中（防重复点开始；prepare 含警用库挂载）。
-    private var isPreparing = false
+    private(set) var isPreparing = false
     /// radio/music/npc 各一份字幕库（资源包未下载时为空）。
     private var subtitleStores: [LibraryKind: SubtitleStore] = [:]
 
