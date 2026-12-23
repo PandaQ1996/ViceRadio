@@ -40,6 +40,13 @@ struct MatchResult {
     double rarity_score = 0.0;
     bool via_context = false;
     uint8_t match_stage = 0;
+    // 0.1.25 候选投票诊断（警用重点）：本轮提名票数最高轨、次高轨与领先幅度。
+    // top_* 为提名榜首（即使验证未通过也保留），track_n 为最终验收命中的轨。
+    uint32_t top_track_n = 0;
+    uint32_t top_votes = 0;
+    uint32_t runner_track_n = 0;
+    uint32_t runner_votes = 0;
+    uint32_t candidate_count = 0;
 };
 
 struct EvidenceResult {

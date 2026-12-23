@@ -455,6 +455,7 @@ EvidenceResult MatcherWorkspace::match_single_index(
         const double best_sc = top.rarity_score;
 
         uint32_t other_distinct = 0;
+        uint32_t other_track_n = 0;
         double other_sc = 0.0;
         double same_sc = 0.0;
         uint32_t same_distinct = 0;
@@ -463,6 +464,7 @@ EvidenceResult MatcherWorkspace::match_single_index(
                 if (ranked_[i].rarity_score > other_sc) {
                     other_sc = ranked_[i].rarity_score;
                     other_distinct = ranked_[i].distinct_hashes;
+                    other_track_n = ranked_[i].track_n;
                 }
             } else {
                 if (ranked_[i].rarity_score > same_sc) {
@@ -501,6 +503,11 @@ EvidenceResult MatcherWorkspace::match_single_index(
                                 (1.0 - static_cast<double>(display_runner) / static_cast<double>(std::max<uint32_t>(1, best)));
             ev.discovery = {true, lib_index, top.track_n, top.pos, end_time, conf,
                             best, display_runner, top.age, best_sc, false, 0};
+            ev.discovery.top_track_n = top.track_n;
+            ev.discovery.top_votes = best;
+            ev.discovery.runner_track_n = other_track_n;
+            ev.discovery.runner_votes = other_distinct;
+            ev.discovery.candidate_count = static_cast<uint32_t>(ranked_.size());
         } else if (ranked_.size() > 1 && std::max(other_distinct, same_distinct) >= static_cast<uint32_t>(cfg.min_votes / 2)) {
             ev.ambiguous = true;
         }

@@ -22,6 +22,23 @@ struct RecognitionDiagnostic: Equatable {
     let matchStage: Int?
     let timestamp: Date
 
+    // 0.1.25 候选投票诊断：引擎每步提名票数前二（警用对讲最需要看候选差）。
+    /// 本轮候选数；0 表示无候选信息。
+    var candidateCount: Int = 0
+    var candidateTopTrackN: Int? = nil
+    var candidateTopVotes: Int = 0
+    var candidateRunnerTrackN: Int? = nil
+    var candidateRunnerVotes: Int = 0
+    /// 候选名（SubtitleViewModel 按轨号查警用库后填充；日志/诊断页展示）。
+    var candidateTopName: String? = nil
+    var candidateRunnerName: String? = nil
+
+    /// 领先幅度 = 首选票数 / 次选票数（无次选时按 1 票兜底）。
+    var candidateLeadRatio: Double? {
+        guard candidateCount > 0, candidateTopVotes > 0 else { return nil }
+        return Double(candidateTopVotes) / Double(max(1, candidateRunnerVotes))
+    }
+
     /// 展示用归一化分数 0...1（confidence 钳制；仅供电平条）。
     var normalizedScore: Double { min(max(confidence, 0), 1) }
 }
@@ -130,12 +147,32 @@ final class DiagnosticLog: ObservableObject {
         let level = diagnostic.levelDb.map { String(format: "%.1f", $0) } ?? "-"
         let matchMs = diagnostic.matchMs.map { String(format: "%.1f", $0) } ?? "-"
         let stage = diagnostic.matchStage.map(String.init) ?? "-"
+        // 0.1.25 候选投票：候选名[票数] + 次选 + 领先幅度，日志与诊断页共用同一份快照。
+        var candidateText = ""
+        if diagnostic.candidateCount > 0 {
+            let topName = diagnostic.candidateTopName
+                ?? diagnostic.candidateTopTrackN.map { "轨\($0)" } ?? "-"
+            let runnerName = diagnostic.candidateRunnerName
+                ?? diagnostic.candidateRunnerTrackN.map { "轨\($0)" } ?? "-"
+            let lead: String
+            if diagnostic.candidateRunnerVotes > 0 {
+                lead = String(format: "%.2fx",
+                              Double(diagnostic.candidateTopVotes)
+                                  / Double(diagnostic.candidateRunnerVotes))
+            } else {
+                lead = "无次候选"
+            }
+            candidateText = " 候选=\(topName)[\(diagnostic.candidateTopVotes)票]"
+                + " 次=\(runnerName)[\(diagnostic.candidateRunnerVotes)票]"
+                + " 领先=\(lead) 候选数=\(diagnostic.candidateCount)"
+        }
         log(
             "STEP",
             "状态=\(diagnostic.stateText) 库=\(library) 轨=\(track) "
                 + "位置=\(String(format: "%.2f", diagnostic.positionSeconds))s "
                 + "票数=\(votes) 置信度=\(String(format: "%.4f", diagnostic.confidence)) "
                 + "电平dB=\(level) 匹配ms=\(matchMs) 阶段=\(stage)"
+                + candidateText
         )
     }
 

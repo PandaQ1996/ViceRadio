@@ -178,6 +178,68 @@ enum RecognitionSource: String, CaseIterable, Identifiable {
     }
 }
 
+/// 识别灵敏度五档预设（0.1.25）：与「命中票数下限 / 判定余量 / 步进间隔」三滑杆联动。
+/// 极限+ 为默认 8 票 / 1.45 / 350ms；其余档位逐级收紧。
+enum RecognitionSensitivityPreset: String, CaseIterable, Identifiable {
+    case extremePlus
+    case high
+    case balanced
+    case powerSaving
+    case ultraPowerSaving
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .extremePlus: return "极限+"
+        case .high: return "高敏"
+        case .balanced: return "均衡"
+        case .powerSaving: return "省电"
+        case .ultraPowerSaving: return "极省电"
+        }
+    }
+
+    /// 对应引擎 configureAdvanced 的 sensitivityMode。
+    var sensitivityMode: VSSensitivityMode {
+        switch self {
+        case .extremePlus, .high: return .extreme
+        case .balanced: return .balanced
+        case .powerSaving, .ultraPowerSaving: return .standard
+        }
+    }
+
+    var minVotes: Int {
+        switch self {
+        case .extremePlus: return 8
+        case .high: return 9
+        case .balanced: return 10
+        case .powerSaving: return 11
+        case .ultraPowerSaving: return 12
+        }
+    }
+
+    var margin: Double {
+        switch self {
+        case .extremePlus: return 1.45
+        case .high: return 1.50
+        case .balanced: return 1.55
+        case .powerSaving: return 1.65
+        case .ultraPowerSaving: return 1.75
+        }
+    }
+
+    /// 步进间隔（毫秒）。
+    var stepIntervalMs: Int {
+        switch self {
+        case .extremePlus: return 350
+        case .high: return 380
+        case .balanced: return 450
+        case .powerSaving: return 500
+        case .ultraPowerSaving: return 600
+        }
+    }
+}
+
 /// 全局用户设置，持久化到 UserDefaults。
 final class AppSettings: ObservableObject {
     private enum Keys {
@@ -193,6 +255,17 @@ final class AppSettings: ObservableObject {
         static let stationFilterEN = "settings.stationFilterEN"
         // 0.1.24 自动沉浸：识别中约 4s 无触摸自动隐藏右上状态/按钮与底部暂停。
         static let autoImmersive = "settings.autoImmersive"
+        // 0.1.25 识别与麦克风可调参数（可选：引擎读取 UserDefaults 同键）。
+        static let minVotes = "settings.minVotes"
+        static let margin = "settings.margin"
+        static let stepIntervalMs = "settings.stepIntervalMs"
+        static let sensitivityPreset = "settings.sensitivityPreset"
+        static let micGain = "settings.micGain"
+        static let silenceDb = "settings.silenceDb"
+        static let syncOffsetMs = "settings.syncOffsetMs"
+        static let micMeasurementMode = "settings.micMeasurementMode"
+        static let micSafeMono = "settings.micSafeMono"
+        static let npcOverlayEnabled = "settings.npcOverlayEnabled"
     }
 
     /// 字幕字号（英文行基准，中文行按比例缩放）。范围见 fontSizeRange。
@@ -258,6 +331,72 @@ final class AppSettings: ObservableObject {
 
     static let fontSizeRange: ClosedRange<Double> = 18...56
 
+    // MARK: - 0.1.25 识别与麦克风参数（可调，默认按参考预设：极限+ 8/1.45/350ms）
+
+    @Published var minVotes: Double {
+        didSet { UserDefaults.standard.set(minVotes, forKey: Keys.minVotes) }
+    }
+
+    @Published var margin: Double {
+        didSet { UserDefaults.standard.set(margin, forKey: Keys.margin) }
+    }
+
+    /// 步进间隔（毫秒），引擎 worker 定时器实际节拍。
+    @Published var stepIntervalMs: Double {
+        didSet { UserDefaults.standard.set(stepIntervalMs, forKey: Keys.stepIntervalMs) }
+    }
+
+    @Published var sensitivityPreset: RecognitionSensitivityPreset {
+        didSet { UserDefaults.standard.set(sensitivityPreset.rawValue, forKey: Keys.sensitivityPreset) }
+    }
+
+    /// 麦克风增益倍率（1.0...8.0，默认 3.5×）。
+    @Published var micGain: Double {
+        didSet { UserDefaults.standard.set(micGain, forKey: Keys.micGain) }
+    }
+
+    /// 静音阈值 dB（-90...-40，默认 -78 dB）。
+    @Published var silenceDb: Double {
+        didSet { UserDefaults.standard.set(silenceDb, forKey: Keys.silenceDb) }
+    }
+
+    /// 字幕同步偏移 ms（-1000...1000，默认 0；正数让字幕提前）。
+    @Published var syncOffsetMs: Double {
+        didSet { UserDefaults.standard.set(syncOffsetMs, forKey: Keys.syncOffsetMs) }
+    }
+
+    /// 测量模式（.measurement 平坦频响，默认开；关则 .default）。
+    @Published var micMeasurementMode: Bool {
+        didSet { UserDefaults.standard.set(micMeasurementMode, forKey: Keys.micMeasurementMode) }
+    }
+
+    /// 安全单麦档（micPolicy .safeMono；默认关=自动多麦）。
+    @Published var micSafeMono: Bool {
+        didSet { UserDefaults.standard.set(micSafeMono, forKey: Keys.micSafeMono) }
+    }
+
+    /// NPC 路人对话浮层：仅在 conversations.bin 就绪时生效；缺文件时保持关闭避免短句误报。
+    @Published var npcOverlayEnabled: Bool {
+        didSet { UserDefaults.standard.set(npcOverlayEnabled, forKey: Keys.npcOverlayEnabled) }
+    }
+
+    /// 当前参数是否与某一档预设完全一致；否则为手动微调。
+    var matchingPreset: RecognitionSensitivityPreset? {
+        RecognitionSensitivityPreset.allCases.first {
+            $0.minVotes == Int(minVotes.rounded())
+                && abs($0.margin - margin) < 0.001
+                && $0.stepIntervalMs == Int(stepIntervalMs.rounded())
+        }
+    }
+
+    /// 应用五档预设：同时更新三滑杆与引擎灵敏度档。
+    func applyPreset(_ preset: RecognitionSensitivityPreset) {
+        sensitivityPreset = preset
+        minVotes = Double(preset.minVotes)
+        margin = preset.margin
+        stepIntervalMs = Double(preset.stepIntervalMs)
+    }
+
     init() {
         let defaults = UserDefaults.standard
         let storedFontSize = defaults.double(forKey: Keys.fontSize)
@@ -279,5 +418,20 @@ final class AppSettings: ObservableObject {
         let storedFilter = defaults.string(forKey: Keys.stationFilterEN)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         stationFilterEN = (storedFilter?.isEmpty == false) ? storedFilter : nil
+
+        // 0.1.25：默认按「极限+」8 / 1.45 / 350ms 与参考麦克风默认 3.5× / -78dB / 0ms。
+        let baselinePreset = RecognitionSensitivityPreset.extremePlus
+        minVotes = (defaults.object(forKey: Keys.minVotes) as? Double) ?? Double(baselinePreset.minVotes)
+        margin = (defaults.object(forKey: Keys.margin) as? Double) ?? baselinePreset.margin
+        stepIntervalMs = (defaults.object(forKey: Keys.stepIntervalMs) as? Double)
+            ?? Double(baselinePreset.stepIntervalMs)
+        sensitivityPreset = RecognitionSensitivityPreset(
+            rawValue: defaults.string(forKey: Keys.sensitivityPreset) ?? "") ?? baselinePreset
+        micGain = (defaults.object(forKey: Keys.micGain) as? Double) ?? 3.5
+        silenceDb = (defaults.object(forKey: Keys.silenceDb) as? Double) ?? -78
+        syncOffsetMs = (defaults.object(forKey: Keys.syncOffsetMs) as? Double) ?? 0
+        micMeasurementMode = defaults.object(forKey: Keys.micMeasurementMode) as? Bool ?? true
+        micSafeMono = defaults.object(forKey: Keys.micSafeMono) as? Bool ?? false
+        npcOverlayEnabled = defaults.object(forKey: Keys.npcOverlayEnabled) as? Bool ?? false
     }
 }

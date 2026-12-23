@@ -160,8 +160,13 @@ final class AudioCapture: ObservableObject {
             // 对外放音乐识别是负优化；本 App 无播放需求，.record +
             // .measurement 关闭系统语音处理、保留平坦宽频响，适合指纹匹配。
             // 若设备/系统不支持 measurement，降级 .record + .default。
+            // 0.1.25：测量模式可关（默认开）；关掉时走 .default，便于真机对比。
+            let measurement = UserDefaults.standard.object(
+                forKey: "settings.micMeasurementMode") as? Bool ?? true
             do {
-                try session.setCategory(.record, mode: .measurement, options: [])
+                try session.setCategory(.record,
+                                        mode: measurement ? .measurement : .default,
+                                        options: [])
             } catch {
                 try session.setCategory(.record, mode: .default, options: [])
             }

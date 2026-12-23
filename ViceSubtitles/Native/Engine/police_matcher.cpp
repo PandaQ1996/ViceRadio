@@ -974,6 +974,32 @@ MatchResult PoliceMatcher::match_window(
         candidates_, cfg_.num_phases);
     if (candidates_.empty()) return best;
 
+    // 0.1.25 候选投票诊断：记录本轮提名票数前二（候选数/名字由上层按轨号查库）。
+    {
+        const Nomination* top = nullptr;
+        const Nomination* second = nullptr;
+        for (const auto& cand : candidates_) {
+            const auto better = [](const Nomination& a, const Nomination& b) {
+                return a.count != b.count ? a.count > b.count : a.score > b.score;
+            };
+            if (!top || better(cand, *top)) {
+                second = top;
+                top = &cand;
+            } else if (!second || better(cand, *second)) {
+                second = &cand;
+            }
+        }
+        best.candidate_count = static_cast<uint32_t>(candidates_.size());
+        if (top) {
+            best.top_track_n = top->track_n;
+            best.top_votes = top->count;
+        }
+        if (second) {
+            best.runner_track_n = second->track_n;
+            best.runner_votes = second->count;
+        }
+    }
+
     filter_query_pcm(pcm, count, filtered_q_);
     std::vector<float> q_hp650;
     std::vector<float> ref_hp650;

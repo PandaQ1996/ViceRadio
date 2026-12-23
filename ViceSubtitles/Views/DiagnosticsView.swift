@@ -122,12 +122,51 @@ struct DiagnosticsView: View {
                 metric("级联阶段", stageText)
             }
 
-            Text("调参参考：电平长期低于 10% 多半是外放太小或 iPad 离太远；分数有起伏但不 LOCKED，多半是阈值/增益问题——导出日志发我看票数与电平曲线。")
+            candidateCard
+
+            Text("调参参考：电平长期低于 10% 多半是外放太小或 iPad 离太远；分数有起伏但不 LOCKED，多半是阈值/增益问题；警用总认不出时看「候选投票」——首选票数够但领先不足要降余量，首选票数本身就低要查电平/增益。导出日志发我看票数与电平曲线。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }
         .padding(20)
         .viceCard(highlighted: viewModel.lastDiagnostic?.isLocked ?? false)
+    }
+
+    /// 0.1.25 候选投票诊断：首选/次选轨名、票数与领先幅度（警用识别率排查用）。
+    @ViewBuilder
+    private var candidateCard: some View {
+        if let diagnostic = viewModel.lastDiagnostic, diagnostic.candidateCount > 0 {
+            let topName = diagnostic.candidateTopName
+                ?? diagnostic.candidateTopTrackN.map { "轨\($0)" } ?? "—"
+            let runnerName = diagnostic.candidateRunnerName
+                ?? diagnostic.candidateRunnerTrackN.map { "轨\($0)" } ?? "—"
+            let leadText: String = {
+                guard diagnostic.candidateRunnerVotes > 0 else { return "无次候选" }
+                return String(format: "%.2f×",
+                              Double(diagnostic.candidateTopVotes)
+                                  / Double(diagnostic.candidateRunnerVotes))
+            }()
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("候选投票")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("领先 \(leadText) · 共 \(diagnostic.candidateCount) 个候选")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.secondary)
+                }
+                Text("首选 \(topName) · \(diagnostic.candidateTopVotes) 票")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                Text("次选 \(runnerName) · \(diagnostic.candidateRunnerVotes) 票")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous))
+        }
     }
 
     private func metric(_ title: String, _ value: String) -> some View {

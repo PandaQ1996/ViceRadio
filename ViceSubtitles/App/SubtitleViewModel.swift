@@ -56,6 +56,13 @@ final class SubtitleViewModel: ObservableObject {
     private var lastOffsetKey: String?
     private var lastOffsetSeconds: Double = 0
     @Published private(set) var inputLevel: Float = 0
+    /// 0.1.25 NPC 路人对话浮层：独立于主字幕（不替换电台/歌曲/警用行、不做 TTS），
+    /// 仅在设置开启且 npc 库带 conversations.bin 上下文时更新。
+    @Published private(set) var npcOverlayLine: SubtitleLine?
+    /// 0.1.25 聆听态标记：当前歌曲无人声歌词（纯音乐/哼唱等非歌词 cue）。
+    @Published private(set) var currentTrackInstrumental = false
+    /// 0.1.25 前奏倒计时：已锁定歌曲但首句歌词未到，距下一句歌词秒数。
+    @Published private(set) var secondsToNextLyric: Double?
     @Published private(set) var subtitleDatabaseReady = false
     /// 最近一次引擎诊断快照（诊断页实时分数/状态）。
     @Published private(set) var lastDiagnostic: RecognitionDiagnostic?
@@ -122,11 +129,13 @@ final class SubtitleViewModel: ObservableObject {
             }
         }
         engine.onDiagnostic = { [weak self] diagnostic in
-            // 日志在回调队列直接写（DiagnosticLog 线程安全），
-            // UI 状态切主线程。
-            self?.diagnosticLog.logDiagnostic(diagnostic)
+            // 0.1.25 候选投票诊断：切主线程补全候选名（查警用库轨标题，带缓存）
+            // 后再写日志 + 更新诊断页，两侧都能看到候选名/票数/领先幅度。
             DispatchQueue.main.async {
-                self?.lastDiagnostic = diagnostic
+                guard let self else { return }
+                let enriched = self.enrichDiagnostic(diagnostic)
+                self.diagnosticLog.logDiagnostic(enriched)
+                self.lastDiagnostic = enriched
             }
         }
         diagnosticLog.log(
@@ -190,7 +199,32 @@ final class SubtitleViewModel: ObservableObject {
                 // 锁屏（0.1.16）：识别期间禁用自动锁屏（原 2 分钟自动锁屏打断外放监听），
                 // 停止/启动失败/权限被拒/准备失败时一律恢复，避免退出识别后仍常亮。
                 self.setIdleTimerDisabled(true)
-                self.diagnosticLog.log("ENGINE", "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道 参数 silenceDb=-70 minVotes=9 margin=1.55 micGain=4.0 coast=12s policy=autoAdaptive")
+                // 0.1.25：日志记录本次实际生效的参数（五档预设 + 三滑杆 + 麦克风三滑杆），
+                // 不再写死旧值；排查时以日志中的参数为准。
+                let defaults = UserDefaults.standard
+                func param(_ key: String, _ fallback: Double) -> Double {
+                    (defaults.object(forKey: key) as? Double) ?? fallback
+                }
+                let presetRaw = defaults.string(forKey: "settings.sensitivityPreset")
+                    ?? RecognitionSensitivityPreset.extremePlus.rawValue
+                let presetName = RecognitionSensitivityPreset(rawValue: presetRaw)?.displayName
+                    ?? RecognitionSensitivityPreset.extremePlus.displayName
+                let safeMono = defaults.bool(forKey: "settings.micSafeMono")
+                let measurement = (defaults.object(forKey: "settings.micMeasurementMode") as? Bool) ?? true
+                let paramLine = String(
+                    format: "minVotes=%d margin=%.2f step=%dms micGain=%.1f silenceDb=%.0f syncOffset=%.0fms 灵敏度=%@ 麦策略=%@ 测量模式=%@ coast=12s",
+                    Int(param("settings.minVotes", 8).rounded()),
+                    param("settings.margin", 1.45),
+                    Int(param("settings.stepIntervalMs", 350).rounded()),
+                    param("settings.micGain", 3.5),
+                    param("settings.silenceDb", -78),
+                    param("settings.syncOffsetMs", 0),
+                    presetName,
+                    safeMono ? "安全单麦" : "自动多麦",
+                    measurement ? "开" : "关")
+                self.diagnosticLog.log(
+                    "ENGINE",
+                    "识别已开始 采样率=\(Int(AudioCapture.targetSampleRate))Hz 单声道 参数 \(paramLine)")
                 self.statusText = self.engineKind == .mock
                     ? "演示识别中（Mock 引擎，麦克风电平为真实输入）"
                     : "识别中"
@@ -220,6 +254,12 @@ final class SubtitleViewModel: ObservableObject {
         isSubtitleGap = false
         lastMatchAt = nil
         inputLevel = 0
+        npcOverlayDismissWorkItem?.cancel()
+        npcOverlayDismissWorkItem = nil
+        npcOverlayLine = nil
+        lastNpcLineID = nil
+        currentTrackInstrumental = false
+        secondsToNextLyric = nil
         lastDiagnostic = nil
         lastLoggedStationKey = nil
         lastDisplayedTrackKey = nil
@@ -257,6 +297,7 @@ final class SubtitleViewModel: ObservableObject {
             }
         }
         subtitleStores = stores
+        candidateTitleCache.removeAll()
         subtitleDatabaseReady = [.radio, .music, .npc].allSatisfy { stores[$0] != nil }
     }
 
@@ -313,6 +354,11 @@ final class SubtitleViewModel: ObservableObject {
     private var lastFilteredKey: String?
     /// 最近一次有效匹配时刻：超过阈值无匹配视为间歇（弱化上一句）。
     private var lastMatchAt: Date?
+    /// 0.1.25 NPC 浮层自动收起任务 + 当前浮层行 id（防重复刷新同句）。
+    private var npcOverlayDismissWorkItem: DispatchWorkItem?
+    private var lastNpcLineID: Int64?
+    /// 0.1.25 候选轨标题缓存（主线程访问；换资源包/重载字幕库时清空）。
+    private var candidateTitleCache: [Int: String] = [:]
 
     private func observeInputLevel() {
         levelTimer?.invalidate()
@@ -372,6 +418,11 @@ final class SubtitleViewModel: ObservableObject {
                 forKey: "settings.recognitionSource") ?? "") ?? .all
         guard recognitionSource.accepts(match.library) else {
             logFiltered(match, reason: "识别源=\(recognitionSource.displayName)")
+            return
+        }
+        // 0.1.25：NPC 路人对话走独立浮层，不替换电台/歌曲/警用主字幕，不做 TTS。
+        if match.library == .npc {
+            handleNpcMatch(match)
             return
         }
 
@@ -588,6 +639,23 @@ final class SubtitleViewModel: ObservableObject {
             isSubtitleGap = true
         }
 
+        // 0.1.25 聆听态标记（Silly Games / CLOWN 类）：已锁定歌曲但首句未到（前奏）
+        // 或整轨无歌词（纯音乐/无词人声）时给出明确文案，不再无限「正在聆听」。
+        if match.library == .music, let store, let trackN = match.trackN {
+            let all = store.cues(trackN: trackN)
+            let hasLyric = all.contains { SubtitleStore.isLyricCue($0) }
+            currentTrackInstrumental = !hasLyric
+            if current == nil, hasLyric {
+                let next = all.first { $0.startSeconds > effectiveOffset && SubtitleStore.isLyricCue($0) }
+                secondsToNextLyric = next.map { max(0, $0.startSeconds - effectiveOffset) }
+            } else {
+                secondsToNextLyric = nil
+            }
+        } else {
+            currentTrackInstrumental = false
+            secondsToNextLyric = nil
+        }
+
         // 警用轨无 title 列：trackInfo 已用首条 cue 原文作标题，
         // 这里再以当前行兜底，内容行/日志不再是空。
         if title == nil, match.library == .police {
@@ -743,6 +811,56 @@ final class SubtitleViewModel: ObservableObject {
             pastLines = []
             upcomingLines = []
         }
+    }
+
+    // MARK: - 0.1.25 NPC 浮层 / 候选诊断补全
+
+    /// NPC 路人对话：只更新独立浮层行，3s 无新 NPC 命中自动收起；关闭设置时完全忽略。
+    /// 不做 TTS，不改 currentLine / 电台 / 历史。
+    private func handleNpcMatch(_ match: RecognitionMatch) {
+        let enabled = (UserDefaults.standard.object(forKey: "settings.npcOverlayEnabled") as? Bool) ?? false
+        guard enabled else { return }
+        guard let trackN = match.trackN,
+              let store = subtitleStores[.npc],
+              let line = store.line(trackN: trackN, at: match.offsetSeconds) else {
+            return
+        }
+        if npcOverlayLine?.id != line.id {
+            npcOverlayLine = line
+            lastNpcLineID = line.id
+        }
+        npcOverlayDismissWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.npcOverlayLine = nil
+            self?.lastNpcLineID = nil
+        }
+        npcOverlayDismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: item)
+    }
+
+    /// 给诊断快照补上候选轨名（仅警用候选有轨号；带缓存，主线程调用）。
+    private func enrichDiagnostic(_ diagnostic: RecognitionDiagnostic) -> RecognitionDiagnostic {
+        guard diagnostic.candidateCount > 0 else { return diagnostic }
+        var enriched = diagnostic
+        let policeStore = subtitleStores[.police]
+            ?? subtitleStores.values.first { $0.library == .police }
+        func label(for trackN: Int) -> String {
+            if let cached = candidateTitleCache[trackN] { return cached }
+            let title = policeStore?.trackInfo(trackN: trackN)?.title?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let raw = title.isEmpty ? "轨\(trackN)" : title
+            let short = raw.count > 16 ? String(raw.prefix(16)) + "…" : raw
+            if candidateTitleCache.count > 400 { candidateTitleCache.removeAll() }
+            candidateTitleCache[trackN] = short
+            return short
+        }
+        if let top = enriched.candidateTopTrackN {
+            enriched.candidateTopName = label(for: top)
+        }
+        if let runner = enriched.candidateRunnerTrackN {
+            enriched.candidateRunnerName = label(for: runner)
+        }
+        return enriched
     }
 
     /// 被识别源/频道筛选过滤的匹配：只记日志（去重），不更新字幕。

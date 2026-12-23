@@ -41,7 +41,16 @@ final class NativeRecognitionEngine: RecognitionEngine {
     /// 中位 114.5ms、p90 142.4ms，250ms 节拍下 worker 占用约半，
     /// 步进不是瓶颈；再加密只会叠 CPU/发热并触发引擎 throttle 降级。
     /// 识别慢主因是切台后重新 discovery 的票数门槛与电平偏低（见下）。
-    private static let stepInterval: TimeInterval = 0.25
+    /// 识别参数从 UserDefaults 读取（与 AppSettings 同键）：五档预设 + 三滑杆可调，
+    /// 默认 极限+ = 8 票 / 1.45 / 350ms，麦克风 3.5× / -78dB / 0ms。
+    private static func settingDouble(_ key: String, _ fallback: Double) -> Double {
+        (UserDefaults.standard.object(forKey: key) as? Double) ?? fallback
+    }
+
+    private var stepInterval: TimeInterval {
+        let ms = Self.settingDouble("settings.stepIntervalMs", 350)
+        return min(0.75, max(0.25, ms / 1000.0))
+    }
 
     private var indices: [VSFingerprintIndex] = []
     private var session: VSEngineSession?
@@ -115,14 +124,24 @@ final class NativeRecognitionEngine: RecognitionEngine {
         // 路径不变。micGain 2.5->3.5（约 +2.9dB）补偿 -25dB 低电平，
         // 极限高敏的软 AGC 兜底防削波。coast/silenceDb 沿用上游。
         // 若真机出现误认回升，先把 margin 往 1.75 回调，不要先加票数。
+        let configuredMinVotes = Int(Self.settingDouble("settings.minVotes", 8).rounded())
+        let configuredMargin = Self.settingDouble("settings.margin", 1.45)
+        let configuredMicGain = Self.settingDouble("settings.micGain", 3.5)
+        let configuredSilenceDb = Self.settingDouble("settings.silenceDb", -78)
         session.configure(
-            withSilenceDb: -70,
-            minVotes: 9,
-            margin: 1.55,
-            micGain: 4.0,
+            withSilenceDb: configuredSilenceDb,
+            minVotes: max(4, configuredMinVotes),
+            margin: configuredMargin,
+            micGain: configuredMicGain,
             broadcastCoastSeconds: 12.0
         )
-        session.configureAdvanced(with: .extreme, micPolicy: .autoAdaptive)
+        let preset = RecognitionSensitivityPreset(
+            rawValue: UserDefaults.standard.string(forKey: "settings.sensitivityPreset") ?? "")
+            ?? .extremePlus
+        let sensitivity = preset.sensitivityMode
+        let safeMono = UserDefaults.standard.object(forKey: "settings.micSafeMono") as? Bool ?? false
+        session.configureAdvanced(with: sensitivity,
+                                  micPolicy: safeMono ? .safeMono : .autoAdaptive)
 
         // NPC 对话上下文（conversations.bin）：增强项，挂载失败降级继续。
         lastWarning = nil
@@ -191,9 +210,10 @@ final class NativeRecognitionEngine: RecognitionEngine {
         isRunning = true
 
         let timer = DispatchSource.makeTimerSource(queue: workerQueue)
+        let interval = stepInterval
         timer.schedule(
-            deadline: .now() + Self.stepInterval,
-            repeating: Self.stepInterval,
+            deadline: .now() + interval,
+            repeating: interval,
             leeway: .milliseconds(20)
         )
         timer.setEventHandler { [weak self] in
@@ -257,7 +277,12 @@ final class NativeRecognitionEngine: RecognitionEngine {
             levelDb: snapshot.levelDb,
             matchMs: snapshot.matchMs,
             matchStage: Int(snapshot.matchStage),
-            timestamp: Date()
+            timestamp: Date(),
+            candidateCount: Int(snapshot.candCount),
+            candidateTopTrackN: snapshot.candTopTrackN > 0 ? Int(snapshot.candTopTrackN) : nil,
+            candidateTopVotes: Int(snapshot.candTopVotes),
+            candidateRunnerTrackN: snapshot.candRunnerTrackN > 0 ? Int(snapshot.candRunnerTrackN) : nil,
+            candidateRunnerVotes: Int(snapshot.candRunnerVotes)
         ))
 
         // 只在 LOCKED 且有轨号时发事件；SEARCHING/SWITCHING/LOST
@@ -272,8 +297,10 @@ final class NativeRecognitionEngine: RecognitionEngine {
             contentID: "\(library.rawValue):\(trackN)",
             library: library,
             trackN: trackN,
-            // 延迟补偿：真机实测字幕约滞后 0.2s（2m 距离），位置前移 0.15s 抵消采集+步进延迟。
-            offsetSeconds: snapshot.posSec + 0.15,
+            // 延迟补偿：真机实测字幕约滞后 0.2s（2m 距离），位置前移 0.15s 抵消采集+步进延迟；
+            // 另加用户可调同步偏移（正数让字幕提前）。
+            offsetSeconds: snapshot.posSec + 0.15
+                + Self.settingDouble("settings.syncOffsetMs", 0) / 1000.0,
             confidence: snapshot.confidence,
             votes: Int(snapshot.votes)
         ))

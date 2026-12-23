@@ -140,6 +140,12 @@ extern NSString *const VSEngineErrorDomain;
 @property (nonatomic, readonly) NSInteger bgLibIndex;
 @property (nonatomic, readonly) uint32_t bgTrackN;
 @property (nonatomic, readonly) double bgPosSec;
+/// 0.1.25 候选投票诊断：本轮提名榜首/次高轨号、票数、候选数与领先幅度。
+@property (nonatomic, readonly) uint32_t candTopTrackN;
+@property (nonatomic, readonly) uint32_t candTopVotes;
+@property (nonatomic, readonly) uint32_t candRunnerTrackN;
+@property (nonatomic, readonly) uint32_t candRunnerVotes;
+@property (nonatomic, readonly) uint32_t candCount;
 
 - (instancetype)init NS_UNAVAILABLE;
 

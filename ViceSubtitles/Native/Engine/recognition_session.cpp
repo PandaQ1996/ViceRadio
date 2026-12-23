@@ -467,6 +467,7 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     std::vector<uint32_t> ctx_possible;
     int hit_view_idx = 0;
     std::string hit_view_name = raw_views_[0].name;
+    bool pol_ran = false;
 
     if (!silent) {
         ++step_counter_;
@@ -534,6 +535,7 @@ StepSnapshot RecognitionSession::step(double now_sec) {
                 true, ctx_res, ctx_possible);
         });
 
+        pol_ran = run_pol;
         if (run_pol) {
             stage0_tasks.push_back([&](int wid) {
                 WorkerContext& wctx = get_ctx(wid);
@@ -882,6 +884,15 @@ StepSnapshot RecognitionSession::step(double now_sec) {
     snap.bg_lib_index = bg_line.lib_index;
     snap.bg_track_n = bg_line.track_n;
     snap.bg_pos_sec = bg_line.pos;
+    {
+        const MatchResult& cand_src = pol_ran ? pol_res
+            : (fg_ev.discovery.valid ? fg_ev.discovery : bg_ev.discovery);
+        snap.cand_top_track_n = cand_src.top_track_n;
+        snap.cand_top_votes = cand_src.top_votes;
+        snap.cand_runner_track_n = cand_src.runner_track_n;
+        snap.cand_runner_votes = cand_src.runner_votes;
+        snap.cand_count = cand_src.candidate_count;
+    }
     last_snap_ = snap;
     return snap;
 }
@@ -922,6 +933,11 @@ std::string RecognitionSession::drain_debug_report() {
     if (last_snap_.ctx_active) {
         oss << "NPC Context: topic=" << last_snap_.ctx_topic
             << " slot=" << last_snap_.ctx_slot << "/" << last_snap_.ctx_total_slots << "\n";
+    }
+    if (last_snap_.cand_count > 0) {
+        oss << "Candidates: n=" << last_snap_.cand_count
+            << " top=trk" << last_snap_.cand_top_track_n << "(" << last_snap_.cand_top_votes << ")"
+            << " runner=trk" << last_snap_.cand_runner_track_n << "(" << last_snap_.cand_runner_votes << ")\n";
     }
     oss << "---LOG_START---\n";
     {

@@ -180,10 +180,12 @@ struct ContentView: View {
         return true
     }
 
-    /// 待机（未识别）时铺 GTA6 元素底图（0.1.24）：仅电台背景模式且非专注。
+    /// 待机（未识别）时走 0.1.25 待机页：仅电台背景模式且非专注。
+    /// 左侧 R★ 霓虹标志 + 右侧 GTA6 官方标志主视觉（不再用旧同人贴纸图）。
     private var showIdleArtwork: Bool {
         !viewModel.isRecognizing && !focusMode && settings.backgroundMode == .station
-            && UIImage(named: "idle-gta6-artwork") != nil
+            && (UIImage(named: "idle-rockstar-logo") != nil
+                || UIImage(named: "idle-gta6-logo") != nil)
     }
 
     private func scheduleAutoChromeFade() {
@@ -242,27 +244,16 @@ struct ContentView: View {
                 let useSplitLayout = isLandscape && size.width >= 760
                 ZStack {
                     immersiveBackground
-                    if showIdleArtwork, let idleImage = UIImage(named: "idle-gta6-artwork") {
-                        GeometryReader { g in
-                            Image(uiImage: idleImage)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: g.size.width, height: g.size.height)
-                                .clipped()
-                                .overlay(Color.black.opacity(0.42))
-                        }
-                        .ignoresSafeArea(.all)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                        .animation(.easeInOut(duration: 0.5), value: viewModel.isRecognizing)
-                    }
                     Group {
-                        if useSplitLayout {
+                        if showIdleArtwork {
+                            idleStandbyLayout(size: size)
+                        } else if useSplitLayout {
                             landscapeLayout(size: size)
                         } else {
                             portraitLayout(size: size)
                         }
                     }
+                    .animation(.easeInOut(duration: 0.45), value: showIdleArtwork)
                     .padding(.horizontal, windowClass(for: size) == .compact ? 18 : 36)
                     .padding(.top, windowClass(for: size) == .compact ? 64 : 72)
                     // 0.1.23 整体上移：底边多留 40pt，整块视觉重心上移约 20pt。
@@ -332,6 +323,12 @@ struct ContentView: View {
                         bottomRightControl(size: size)
                             .transition(.opacity)
                     }
+                    // 0.1.25 NPC 路人对话浮层：独立于主字幕、叠在最上层，不替换主字幕、不朗读。
+                    if let npcLine = viewModel.npcOverlayLine {
+                        npcOverlay(line: npcLine, size: size)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .animation(.easeInOut(duration: 0.25), value: npcLine.id)
+                    }
                 }
                 .frame(width: size.width, height: size.height)
             }
@@ -341,6 +338,10 @@ struct ContentView: View {
                 if state == .ready || state == .needsUpdate || state == .notDownloaded {
                     viewModel.reloadSubtitleStore()
                 }
+            }
+            // 0.1.25 字幕增量 v1.3.0 安装完成后重开字幕库（旧 SQLite 句柄仍指旧 inode）。
+            .onChange(of: resourcePackManager.subtitleRevision) { _ in
+                viewModel.reloadSubtitleStore()
             }
             .onAppear {
                 // 0.1.24：首次安装/基础包未就绪时直接进资源包下载页；
@@ -484,23 +485,28 @@ struct ContentView: View {
                             .overlay(Circle().strokeBorder(
                                 accentOnBackground.opacity(0.55), lineWidth: 1))
                     }
-                    if !compact {
+                    // 0.1.25：居中布局且已识别电台时，胶囊里改放「宽版台标 + 台名」，
+                    // 省略「Vice Radio」文字（品牌由左侧 App 图标保留），胶囊不再被拉长。
+                    let showsStationInCapsule: Bool = {
+                        guard centeredLayout, !compact else { return false }
+                        return displayStationZH != nil || displayStationEN != nil
+                    }()
+                    if !compact, !showsStationInCapsule {
                         Text("Vice Radio")
                             .font(.subheadline.weight(.bold))
                             .tracking(0.5)
                             .lineLimit(1)
                             .fixedSize()
                     }
-                    if centeredLayout, !compact {
-                        StationBadge(theme: stationTheme,
-                                     isActive: viewModel.isRecognizing,
-                                     size: 34)
+                    if centeredLayout, !compact, showsStationInCapsule {
+                        capsuleStationMark(height: 30)
                         Text(displayStationZH ?? displayStationEN ?? "")
                             .font(.caption.weight(.semibold))
-                            .tracking(0.5)
+                            .tracking(0.3)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .frame(maxWidth: 200, alignment: .leading)
+                            // 上限收紧到 108pt（0.1.25）：长台名截断，不再把胶囊撑长。
+                            .frame(maxWidth: 108, alignment: .leading)
                     }
                 }
                 .foregroundColor(foreground)
@@ -595,6 +601,184 @@ struct ContentView: View {
         .padding(.top, systemTopInset + 12)
         // 0.1.24：chrome 显隐下放到各分组（左上品牌默认模式常显），外层不再整体隐藏。
         .animation(.easeInOut(duration: 0.4), value: chromeVisible)
+    }
+
+    /// 0.1.25 顶栏胶囊台标：宽字标（如 SYMPHONY FM 3.2:1）按宽度展开到 30pt 高，
+    /// 不再被方形 34pt 框压成一条细线；方形/整幅台标仍走原 StationBadge 样式。
+    @ViewBuilder
+    private func capsuleStationMark(height: CGFloat) -> some View {
+        if let logo = stationTheme.logoAsset,
+           !stationTheme.isShowArtwork,
+           let path = Bundle.main.path(forResource: logo, ofType: "png"),
+           let logoImage = UIImage(contentsOfFile: path) {
+            Image(uiImage: logoImage)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(maxWidth: 96, maxHeight: height)
+                .frame(minWidth: height, minHeight: height)
+        } else {
+            StationBadge(theme: stationTheme,
+                         isActive: viewModel.isRecognizing,
+                         size: height)
+        }
+    }
+
+    // MARK: - 0.1.25 待机页（左侧 R★ 标志 / 右侧 GTA6 官方主视觉）
+
+    /// 待机页：全部是展示层（allowsHitTesting(false)），不设假卡片/死点击区；
+    /// 点屏仍走原菜单开合，底部「开始识别」入口不变。
+    private func idleStandbyLayout(size: CGSize) -> some View {
+        let landscape = size.width >= 760 && size.width > size.height
+        return Group {
+            if landscape {
+                HStack(alignment: .center, spacing: size.width < 900 ? 20 : 40) {
+                    idleBrandColumn(size: size, landscape: true)
+                    idleCallToAction(size: size, landscape: true)
+                }
+            } else {
+                VStack(spacing: size.height < 560 ? 10 : 24) {
+                    idleBrandColumn(size: size, landscape: false)
+                    idleCallToAction(size: size, landscape: false)
+                }
+            }
+        }
+        // 底部菜单（约 262pt）常显：把主视觉整体上提，避免被毛玻璃面板压住。
+        .padding(.bottom, windowClass(for: size) == .compact
+                 ? (size.height < 560 ? 64 : 96) : 170)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 左列：R★ 霓虹黑卡标志（idle-rockstar-logo）+ 品牌副标。
+    private func idleBrandColumn(size: CGSize, landscape: Bool) -> some View {
+        let tight = !landscape && size.height < 560
+        let logoSize: CGFloat = landscape
+            ? min(226, max(150, size.height * 0.30))
+            : (tight ? min(84, max(56, size.height * 0.16))
+                     : min(132, max(96, size.height * 0.20)))
+        return VStack(spacing: landscape ? 18 : (tight ? 4 : 10)) {
+            if let rLogo = UIImage(named: "idle-rockstar-logo") {
+                Image(uiImage: rLogo)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: logoSize, height: logoSize)
+                    .shadow(color: Color(red: 1.0, green: 0.36, blue: 0.72).opacity(0.42),
+                            radius: 26, y: 6)
+                    .accessibilityLabel("Rockstar Games")
+            } else {
+                StationBadge(theme: stationTheme, isActive: false, size: logoSize)
+            }
+            if !tight {
+                VStack(spacing: 5) {
+                    Text("Vice Radio")
+                        .font(landscape ? .title2.bold() : .headline.bold())
+                        .foregroundColor(.white)
+                    if landscape || size.height >= 600 {
+                        Text("GTA VI 电台 · 歌词 · 对讲字幕")
+                            .font(.footnote.weight(.medium))
+                            .foregroundColor(.white.opacity(0.66))
+                            .multilineTextAlignment(.center)
+                    }
+                }
+            }
+        }
+        .frame(width: landscape ? min(292, size.width * 0.29) : nil)
+        .allowsHitTesting(false)
+    }
+
+    /// 右区：GTA6 官方霓虹标志主视觉作背景（已抠黑底透明 PNG），
+    /// 下方叠「点按下方按钮开始识别」引导文案。
+    private func idleCallToAction(size: CGSize, landscape: Bool) -> some View {
+        let tight = !landscape && size.height < 560
+        let artMaxWidth: CGFloat = landscape
+            ? min(470, size.width * 0.40)
+            : (tight ? min(190, size.width * 0.46) : min(280, size.width * 0.62))
+        let artMaxHeight: CGFloat = landscape
+            ? min(310, size.height * 0.40)
+            : (tight ? min(104, size.height * 0.22) : min(180, size.height * 0.24))
+        return VStack(spacing: landscape ? 14 : (tight ? 4 : 10)) {
+            if let art = UIImage(named: "idle-gta6-logo") {
+                Image(uiImage: art)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(maxWidth: artMaxWidth, maxHeight: artMaxHeight)
+                    .shadow(color: Color(red: 0.86, green: 0.30, blue: 0.72).opacity(0.35),
+                            radius: 28)
+                    .accessibilityLabel("Grand Theft Auto VI")
+            }
+            VStack(spacing: landscape ? 9 : 5) {
+                Text("点按下方按钮开始识别")
+                    .font(.system(size: landscape ? 30 : (tight ? 16 : 22), weight: .bold))
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                    .multilineTextAlignment(.center)
+                if landscape || size.height >= 600 {
+                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+
+    /// 0.1.25 NPC 路人对话浮层：顶部居中、主字幕层之上；风格区别于主字幕
+    /// （玉色描边 + 「NPC 路人」小标），不接管主字幕、不做 TTS。
+    private func npcOverlay(line: SubtitleLine, size: CGSize) -> some View {
+        let zh = line.textZH.trimmingCharacters(in: .whitespacesAndNewlines)
+        let en = line.textEN.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showZH = settings.languageMode != .englishOnly && !zh.isEmpty
+        let showEN = settings.languageMode != .chineseOnly && !en.isEmpty
+        return VStack {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.wave.2.fill")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("NPC 路人")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.4)
+                }
+                .foregroundColor(VicePalette.palmGreen)
+                if showZH {
+                    Text(zh)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+                if showEN, !(showZH && en == zh) {
+                    Text(en)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.white.opacity(0.78))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(maxWidth: min(420, max(200, size.width - 96)), alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.black.opacity(0.28)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(VicePalette.palmGreen.opacity(0.5), lineWidth: 1.2))
+            .shadow(color: Color.black.opacity(0.35), radius: 14, y: 4)
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, systemTopInset + (windowClass(for: size) == .compact ? 58 : 68))
+        .allowsHitTesting(false)
     }
 
     /// 顶栏毛玻璃胶囊（0.1.16 美化）：ultraThinMaterial 打底 + 主题色斜向
@@ -964,7 +1148,9 @@ struct ContentView: View {
             isLightBackground: isLightBackground,
             isGap: viewModel.isSubtitleGap,
             preludeTitle: preludeSongTitle,
-            preludeArtist: preludeSongArtist)
+            preludeArtist: preludeSongArtist,
+            instrumentalTrack: viewModel.currentTrackInstrumental,
+            preludeCountdown: viewModel.secondsToNextLyric.map { Int($0.rounded(.up)) })
         .equatable()
         // 字幕列限宽 660（3，面板内），列在可用区内按 columnAlignment 摆放。
         .frame(maxWidth: .infinity,
@@ -1269,6 +1455,14 @@ private struct ImmersiveBackgroundView: View, Equatable {
     /// 深底压黑 0.16 加深，白字更稳。
     let isLight: Bool
 
+    /// 0.1.25 抖动颗粒贴图（160×160 平铺）：打散深色大渐变的 8-bit 量化台阶。
+    private static let ditherImage: UIImage? = {
+        guard let path = Bundle.main.path(forResource: "bg-dither", ofType: "png") else {
+            return nil
+        }
+        return UIImage(contentsOfFile: path)
+    }()
+
     var body: some View {
         ZStack {
             LinearGradient(colors: colors,
@@ -1277,11 +1471,23 @@ private struct ImmersiveBackgroundView: View, Equatable {
                 Color.black.opacity(isLight ? 0.08 : 0.16)
                 // 左上高光（0.1.13）：原来锚在 .topLeading，实测截图左上格比右上亮
                 // 约 56%，第一眼被拉向左上；改为屏幕居中，左右亮度对称。
+                // 0.1.25：深底警用页出现椭圆「色块分隔」＝径向高光在 8bit 屏上的
+                // 等亮度环带；降一点高光强度并放缓半径，削弱台阶。
                 RadialGradient(
-                    colors: [Color.white.opacity(isLight ? 0.20 : 0.14), .clear],
-                    center: .center, startRadius: 0, endRadius: 640)
+                    colors: [Color.white.opacity(isLight ? 0.18 : 0.10), .clear],
+                    center: .center, startRadius: 0, endRadius: 720)
+                // 0.1.25：叠一层细颗粒 overlay 抖动（中灰噪声），把台阶边缘打散成
+                // 不可见颗粒，不改变整体明暗（浅底减半）。
+                if let dither = Self.ditherImage {
+                    Image(uiImage: dither)
+                        .resizable(resizingMode: .tile)
+                        .opacity(isLight ? 0.22 : 0.42)
+                        .blendMode(.overlay)
+                        .allowsHitTesting(false)
+                }
             }
         }
+        .compositingGroup()
     }
 }
 
@@ -1322,6 +1528,10 @@ private struct SubtitlePanelView: View, Equatable {
     /// 前奏等待页歌曲信息（0.1.23）：歌名 + 艺人（曲名「歌名 — 艺人」拆分）。
     let preludeTitle: String?
     let preludeArtist: String?
+    /// 0.1.25 聆听态标记：当前歌曲整轨无歌词（纯音乐/无词人声）。
+    let instrumentalTrack: Bool
+    /// 0.1.25 前奏倒计时：距首句歌词开始剩余秒数（向上取整；无则 nil）。
+    let preludeCountdown: Int?
 
     /// 歌词流是否跟随当前句（用户上滑翻看后置 false，新句到达不强拉）。
     @State private var historyPinned = true
@@ -1348,6 +1558,8 @@ private struct SubtitlePanelView: View, Equatable {
             && lhs.isGap == rhs.isGap
             && lhs.preludeTitle == rhs.preludeTitle
             && lhs.preludeArtist == rhs.preludeArtist
+            && lhs.instrumentalTrack == rhs.instrumentalTrack
+            && lhs.preludeCountdown == rhs.preludeCountdown
     }
 
     private var alignment: HorizontalAlignment { centered ? .center : .leading }
@@ -1411,6 +1623,17 @@ private struct SubtitlePanelView: View, Equatable {
                     .transition(.opacity)
             } else {
                 waitingView
+            }
+            // 0.1.25 间奏标记：当前句保留但弱化时说明「歌词暂歇」，不再像卡住。
+            if isRecognizing, currentLine != nil, isGap {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform")
+                    Text("间奏中 · 歌词暂歇")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(foreground.opacity(0.62))
+                .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+                .transition(.opacity)
             }
         }
         // 字幕列限宽 660（3）：大屏行长不拉满，阅读视线不横扫。
@@ -1597,14 +1820,20 @@ private struct SubtitlePanelView: View, Equatable {
     /// 显示歌名与艺人（词曲作者库里无数据），下方保留弱化的聆听提示。
     @ViewBuilder
     private var waitingView: some View {
+        let showTitle = isRecognizing && (preludeTitle?.isEmpty == false)
+        // 0.1.25 聆听态：纯音乐/无词人声 → 明确标记暂无歌词；前奏 → 显示距首句倒计时。
+        let showCountdown = isRecognizing && !instrumentalTrack
+            && (preludeCountdown ?? 0) > 0
         VStack(alignment: alignment, spacing: 12) {
-            Image(systemName: isRecognizing ? "ear" : "radio")
+            Image(systemName: isRecognizing
+                  ? (instrumentalTrack ? "music.note" : (showCountdown ? "hourglass" : "ear"))
+                  : "radio")
                 .font(.system(size: compactHeight ? 32 : 44, weight: .light))
                 .foregroundColor(foreground.opacity(0.9))
             if isRecognizing {
                 inputWaveform
             }
-            if isRecognizing, let title = preludeTitle, !title.isEmpty {
+            if showTitle, let title = preludeTitle {
                 VStack(alignment: alignment, spacing: 8) {
                     Text(title)
                         .font(.system(size: fontSize * 0.95, weight: .bold))
@@ -1621,12 +1850,36 @@ private struct SubtitlePanelView: View, Equatable {
                             .minimumScaleFactor(0.7)
                     }
                 }
-                Text("正在聆听外放声音…")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(foreground.opacity(0.68))
+            }
+            if isRecognizing, instrumentalTrack {
+                Text("纯音乐 / 无词人声 · 暂无歌词")
+                    .font(.system(size: fontSize * (showTitle ? 0.66 : 0.82), weight: .bold))
+                    .foregroundColor(foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
+                Text("已识别到歌曲，本曲没有可显示的歌词，请欣赏")
+                    .font(.subheadline)
+                    .foregroundColor(foreground.opacity(0.70))
+                    .multilineTextAlignment(centered ? .center : .leading)
+            } else if isRecognizing, showCountdown, let seconds = preludeCountdown {
+                Text("前奏中 · 约 \(seconds) 秒后开始歌词")
+                    .font(.system(size: fontSize * (showTitle ? 0.52 : 0.72), weight: .semibold))
+                    .foregroundColor(foreground.opacity(0.82))
+                    .monospacedDigit()
+                    .multilineTextAlignment(centered ? .center : .leading)
+            } else if isRecognizing {
+                Text("正在聆听外放声音…")
+                    .font(showTitle ? .subheadline.weight(.medium)
+                          : .system(size: fontSize * 0.9, weight: .bold))
+                    .foregroundColor(showTitle ? foreground.opacity(0.68) : foreground)
+                    .multilineTextAlignment(centered ? .center : .leading)
+                if !showTitle {
+                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                        .font(.subheadline)
+                        .foregroundColor(foreground.opacity(0.78))
+                        .multilineTextAlignment(centered ? .center : .leading)
+                }
             } else {
-                Text(isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
+                Text("点按下方按钮开始识别")
                     .font(.system(size: fontSize * 0.9, weight: .bold))
                     .foregroundColor(foreground)
                     .multilineTextAlignment(centered ? .center : .leading)

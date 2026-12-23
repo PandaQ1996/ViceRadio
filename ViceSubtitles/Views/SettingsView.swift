@@ -116,6 +116,97 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section("识别灵敏度（0.1.25，下次开始识别生效）") {
+                HStack {
+                    Text("预设档位")
+                    Spacer()
+                    Menu {
+                        ForEach(RecognitionSensitivityPreset.allCases) { preset in
+                            Button {
+                                settings.applyPreset(preset)
+                            } label: {
+                                Text("\(preset.displayName)（\(preset.minVotes) 票 / \(String(format: "%.2f", preset.margin)) / \(preset.stepIntervalMs)ms）")
+                            }
+                        }
+                    } label: {
+                        Text(settings.matchingPreset?.displayName ?? "手动微调")
+                            .foregroundColor(settings.accentTheme.color)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("命中票数下限")
+                        Spacer()
+                        Text("\(Int(settings.minVotes.rounded())) 票")
+                            .foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(value: $settings.minVotes, in: 4...20, step: 1)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("判定余量")
+                        Spacer()
+                        Text(String(format: "%.2f×", settings.margin))
+                            .foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(value: $settings.margin, in: 1.10...2.50, step: 0.05)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("步进间隔")
+                        Spacer()
+                        Text("\(Int(settings.stepIntervalMs.rounded())) ms")
+                            .foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(value: $settings.stepIntervalMs, in: 250...700, step: 25)
+                }
+                Text("默认「极限+」：8 票 / 1.45 / 350ms；手动拖动滑杆即进入微调。调参只影响下一次开始识别，识别中改参数不打断当前会话。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("麦克风（0.1.25，下次开始识别生效）") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("增益")
+                        Spacer()
+                        Text(String(format: "%.1f×", settings.micGain))
+                            .foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(value: $settings.micGain, in: 1.0...8.0, step: 0.1)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("静音阈值")
+                        Spacer()
+                        Text(String(format: "%.0f dB", settings.silenceDb))
+                            .foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(value: $settings.silenceDb, in: -90...(-40), step: 1)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("同步偏移")
+                        Spacer()
+                        Text(String(format: "%.0f ms", settings.syncOffsetMs))
+                            .foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(value: $settings.syncOffsetMs, in: -1000...1000, step: 10)
+                }
+                Toggle("测量模式（Measurement，推荐）", isOn: $settings.micMeasurementMode)
+                Toggle("安全单麦档（关闭=自动多麦）", isOn: $settings.micSafeMono)
+                Text("默认 3.5× / -78 dB / 0 ms。摆放：尽量靠近电视/音箱、麦克风不要被遮挡；避免放在桌面共振/遮挡处（可垫软物、别贴桌面），电平以诊断页约 -20～-12 dB 为宜。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("NPC 路人对话浮层（0.1.25）") {
+                Toggle("显示 NPC 路人对话浮层（压在主字幕上方）", isOn: $settings.npcOverlayEnabled)
+                Text("NPC 走独立浮层（显示在主字幕上方、顶部居中），不替换电台/歌曲/警用主字幕；不做 TTS 朗读。对话上下文 conversations.bin（GSCNV1）已随 App 内置，开启即可显示路人短句；电视对白/环境短句较多时可按需关闭。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("识别源与频道筛选") {
                 Picker("识别源", selection: $settings.recognitionSource) {
                     ForEach(RecognitionSource.allCases) { source in

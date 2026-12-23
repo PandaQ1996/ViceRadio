@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 /// 一个库在磁盘上的文件集合（fp_index.bin + subtitles.sqlite 同目录，
 /// npc 另有 conversations.bin）。
@@ -72,15 +73,22 @@ enum AppPaths {
                   located[library] == nil else {
                 continue
             }
-            let conversationsURL = directory.appendingPathComponent("conversations.bin")
+            let installedConversations = directory.appendingPathComponent("conversations.bin")
+            // 0.1.25：base 包本身不含 conversations.bin；App 内置从
+            // GTA6RadioSubs-0.17.45 IPA 提取的 npc/conversations.bin（GSCNV1，
+            // 35,485 轨 / 82,134 cue 与 base npc 库同版），npc 库目录缺该文件时
+            // 直接用 bundle 内副本，无需用户替换 143MB 基础包、不重下警用包。
+            let bundledConversations = Bundle.main.url(
+                forResource: "npc-conversations", withExtension: "bin")
+            let conversationsURL: URL? = fileManager.fileExists(atPath: installedConversations.path)
+                ? installedConversations
+                : (library == .npc ? bundledConversations : nil)
             located[library] = ResourcePackFiles(
                 library: library,
                 directory: directory,
                 fingerprintIndexURL: indexURL,
                 subtitleDatabaseURL: subtitleURL,
-                conversationsURL: fileManager.fileExists(atPath: conversationsURL.path)
-                    ? conversationsURL
-                    : nil
+                conversationsURL: conversationsURL
             )
         }
         return located
@@ -242,6 +250,48 @@ enum ResourcePackConfig {
         case .police: return policePackURL
         }
     }
+
+    // MARK: - 0.1.25 字幕增量 v1.3.0（纯字幕，单独 Release 资产 packs-v1.3.0）
+
+    /// 增量包地址（Release packs-v1.3.0 资产，约 1.7 MB）：只替换
+    /// base/music/subtitles.sqlite（827 轨 / 32,797→33,869 cue，43 首歌校正），
+    /// fp_index 与警用 1.83 GiB 包均不动、不重下。
+    static let musicIncrementURL = URL(
+        string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.3.0/increment-v1.3.0.zip"
+    )!
+    /// increment-v1.3.0.zip 精确字节数与 SHA-256（下载后校验，防坏包）。
+    static let musicIncrementBytes: Int64 = 1_711_176
+    static let musicIncrementSHA256 =
+        "e60f7155cb2dbe36635c6d65279b12eec6da3b55a2d66c43f55a41853b5551fc"
+    /// 增量内 music/manifest.json 的期望值（校验解压产物）。
+    static let musicIncrementTracks = 827
+    static let musicIncrementCues = 33_869
+}
+
+/// 0.1.25 字幕增量 v1.3.0 安装状态（仅 music 字幕库，整文件原子替换）。
+enum IncrementInstallState: Equatable {
+    case idle
+    case downloading
+    case installing
+    case installed
+    case failed(String)
+
+    var statusText: String {
+        switch self {
+        case .idle: return "未安装（当前为 v1.2.0 字幕）"
+        case .downloading: return "下载中…"
+        case .installing: return "校验并替换字幕库…"
+        case .installed: return "已安装 v1.3.0 字幕（下次开始识别生效）"
+        case .failed(let message): return "失败：\(message)"
+        }
+    }
+
+    var isBusy: Bool {
+        switch self {
+        case .downloading, .installing: return true
+        default: return false
+        }
+    }
 }
 
 enum ResourcePackState: Equatable {
@@ -305,6 +355,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
     @Published private(set) var downloadInfo: [ResourcePackKind: DownloadProgress] = [:]
     @Published private(set) var basePackState: ResourcePackState = .notDownloaded
     @Published private(set) var policePackState: ResourcePackState = .notDownloaded
+    /// 0.1.25 字幕增量 v1.3.0 状态 + 安装成功修订号（订阅方重开字幕库）。
+    @Published private(set) var incrementState: IncrementInstallState = .idle
+    @Published private(set) var subtitleRevision = 0
 
     /// 警用库可选下载开关（二期），默认关，持久化。
     @Published var policePackEnabled: Bool {
@@ -482,6 +535,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
             })
         cleanupStartupArtifacts()
         refreshStatesFromDisk()
+        refreshIncrementStateFromDisk()
         // 旧版系统 resumeData 已作废（指向可能已被删的临时文件，
         // 2026-12-21 真机实证），清掉，续传只认 partial 文件大小。
         for kind in ResourcePackKind.allCases {
@@ -666,6 +720,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 setState(.notDownloaded, for: kind)
             }
         }
+        refreshIncrementStateFromDisk()
     }
 
     /// 手动下载/继续下载：partial 有多少字节就 Range 续传多少，
@@ -1580,6 +1635,152 @@ final class ResourcePackManager: NSObject, ObservableObject {
     private func isCurrent(_ task: URLSessionTask, kind: ResourcePackKind) -> Bool {
         guard let generation = generation(for: task) else { return true }
         return generation == currentGeneration(for: kind)
+    }
+}
+
+// MARK: - 0.1.25 字幕增量 v1.3.0（纯字幕，不重下 1.83 GiB 警用包）
+
+extension ResourcePackManager {
+    /// 从盘上 base/music/manifest.json 判断增量是否已装（不覆盖进行中状态）。
+    func refreshIncrementStateFromDisk() {
+        switch incrementState {
+        case .downloading, .installing: return
+        default: break
+        }
+        guard isReadyOnDisk(.base) else {
+            if incrementState == .installed { incrementState = .idle }
+            return
+        }
+        let manifestURL = AppPaths.packDirectory(for: .base)
+            .appendingPathComponent("music/manifest.json")
+        guard let data = try? Data(contentsOf: manifestURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let cues = (obj["cues"] as? NSNumber)?.intValue ?? 0
+        let revision = obj["subtitle_revision"] as? String
+        if cues >= ResourcePackConfig.musicIncrementCues || revision == "1.3.0" {
+            incrementState = .installed
+        } else if incrementState == .installed {
+            incrementState = .idle
+        }
+    }
+
+    /// 下载并安装 v1.3.0 字幕增量（约 1.7 MB）：校验字节数 + SHA-256 →
+    /// 解压到临时目录 → 校验 music/subtitles.sqlite 与 manifest → 原子替换
+    /// base/music/subtitles.sqlite。失败保留旧库不动，可重试。
+    func installMusicIncrement() {
+        guard !incrementState.isBusy else { return }
+        guard isReadyOnDisk(.base) else {
+            incrementState = .failed("基础资源包未就绪，请先下载基础资源包再安装字幕增量。")
+            return
+        }
+        incrementState = .downloading
+        DiagnosticLog.shared.logPack(
+            "字幕增量 v1.3.0 开始下载（纯字幕，约 1.7 MB；不重下警用包）")
+        URLSession.shared.dataTask(with: ResourcePackConfig.musicIncrementURL) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                DispatchQueue.main.async {
+                    self.incrementState = .failed("下载失败：\(error.localizedDescription)")
+                }
+                DiagnosticLog.shared.logPack("字幕增量 v1.3.0 下载失败：\(error.localizedDescription)")
+                return
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200, let data else {
+                DispatchQueue.main.async {
+                    self.incrementState = .failed("下载失败：HTTP \(status)")
+                }
+                DiagnosticLog.shared.logPack("字幕增量 v1.3.0 下载失败：HTTP \(status)")
+                return
+            }
+            guard Int64(data.count) == ResourcePackConfig.musicIncrementBytes else {
+                let detail = "增量包大小不符：收到 \(data.count) 字节，期望 \(ResourcePackConfig.musicIncrementBytes) 字节"
+                DispatchQueue.main.async { self.incrementState = .failed(detail) }
+                DiagnosticLog.shared.logPack("字幕增量 v1.3.0 \(detail)")
+                return
+            }
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == ResourcePackConfig.musicIncrementSHA256 else {
+                let detail = "增量包 SHA-256 校验失败（文件可能损坏），请重试"
+                DispatchQueue.main.async { self.incrementState = .failed(detail) }
+                DiagnosticLog.shared.logPack("字幕增量 v1.3.0 \(detail)：\(digest)")
+                return
+            }
+            DispatchQueue.main.async { self.incrementState = .installing }
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.performIncrementInstall(data: data)
+            }
+        }.resume()
+    }
+
+    private func performIncrementInstall(data: Data) {
+        let fm = FileManager.default
+        let baseDir = AppPaths.packDirectory(for: .base)
+        let musicDir = baseDir.appendingPathComponent("music", isDirectory: true)
+        let musicDB = musicDir.appendingPathComponent("subtitles.sqlite")
+        let workDir = AppPaths.resourcePacksDirectory
+            .appendingPathComponent("increment.tmp", isDirectory: true)
+        do {
+            guard fm.fileExists(atPath: musicDB.path) else {
+                throw NSError(domain: "ViceRadio", code: 21, userInfo: [
+                    NSLocalizedDescriptionKey: "未找到 base/music/subtitles.sqlite，请先下载基础资源包。"])
+            }
+            try? fm.removeItem(at: workDir)
+            try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: workDir) }
+
+            let zipURL = workDir.appendingPathComponent("increment-v1.3.0.zip")
+            try data.write(to: zipURL, options: .atomic)
+            let summary = try ZipExtractor.validate(zipAt: zipURL)
+            DiagnosticLog.shared.logPack(
+                "字幕增量 zip 校验通过：\(summary.entries) 个条目，解压约 \(summary.uncompressedBytes) 字节")
+            try ZipExtractor.extract(zipAt: zipURL, to: workDir)
+            let extractedDir = workDir.appendingPathComponent("increment-v1.3.0", isDirectory: true)
+            let extractedDB = extractedDir
+                .appendingPathComponent("music/subtitles.sqlite")
+            let extractedManifest = extractedDir
+                .appendingPathComponent("music/manifest.json")
+            guard fm.fileExists(atPath: extractedDB.path),
+                  let manifestData = try? Data(contentsOf: extractedManifest),
+                  let manifest = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any] else {
+                throw NSError(domain: "ViceRadio", code: 22, userInfo: [
+                    NSLocalizedDescriptionKey: "增量包结构不符：缺少 increment-v1.3.0/music/subtitles.sqlite。"])
+            }
+            let tracks = (manifest["tracks"] as? NSNumber)?.intValue ?? 0
+            let cues = (manifest["cues"] as? NSNumber)?.intValue ?? 0
+            let kind = manifest["kind"] as? String ?? ""
+            guard tracks == ResourcePackConfig.musicIncrementTracks,
+                  cues == ResourcePackConfig.musicIncrementCues,
+                  kind == "subtitle-only" else {
+                throw NSError(domain: "ViceRadio", code: 23, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "增量包内容校验失败（tracks=\(tracks) cues=\(cues) kind=\(kind)），旧字幕库保持不变。"])
+            }
+            let newDB = try Data(contentsOf: extractedDB)
+            guard newDB.count > 3_000_000 else {
+                throw NSError(domain: "ViceRadio", code: 24, userInfo: [
+                    NSLocalizedDescriptionKey: "解压出的 subtitles.sqlite 过小，疑似损坏，旧字幕库保持不变。"])
+            }
+            // 原子整文件替换：.atomic 先写同目录临时文件再 rename，
+            // 中途失败旧 music/subtitles.sqlite 不受影响；fp_index 与其余库不动。
+            try newDB.write(to: musicDB, options: .atomic)
+            try? manifestData.write(to: musicDir.appendingPathComponent("manifest.json"),
+                                    options: .atomic)
+            let detail = "tracks=\(tracks) cues=\(cues)"
+            DiagnosticLog.shared.logPack(
+                "字幕增量 v1.3.0 安装完成：已原子替换 base/music/subtitles.sqlite（\(detail)）；"
+                + "fp_index / 警用包未改动，下次开始识别生效")
+            DispatchQueue.main.async {
+                self.incrementState = .installed
+                self.subtitleRevision += 1
+            }
+        } catch {
+            let detail = error.localizedDescription
+            DiagnosticLog.shared.logPack("字幕增量 v1.3.0 安装失败：\(detail)")
+            DispatchQueue.main.async {
+                self.incrementState = .failed(detail)
+            }
+        }
     }
 }
 

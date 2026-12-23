@@ -137,6 +137,11 @@ std::vector<double> VSDoublesFromNumbers(NSArray<NSNumber *> *numbers) {
 @property (nonatomic, readwrite) NSInteger bgLibIndex;
 @property (nonatomic, readwrite) uint32_t bgTrackN;
 @property (nonatomic, readwrite) double bgPosSec;
+@property (nonatomic, readwrite) uint32_t candTopTrackN;
+@property (nonatomic, readwrite) uint32_t candTopVotes;
+@property (nonatomic, readwrite) uint32_t candRunnerTrackN;
+@property (nonatomic, readwrite) uint32_t candRunnerVotes;
+@property (nonatomic, readwrite) uint32_t candCount;
 @end
 
 @implementation VSStepSnapshot
@@ -359,6 +364,11 @@ std::vector<double> VSDoublesFromNumbers(NSArray<NSNumber *> *numbers) {
         snapshot.bgLibIndex = static_cast<NSInteger>(snap.bg_lib_index);
         snapshot.bgTrackN = snap.bg_track_n;
         snapshot.bgPosSec = snap.bg_pos_sec;
+        snapshot.candTopTrackN = snap.cand_top_track_n;
+        snapshot.candTopVotes = snap.cand_top_votes;
+        snapshot.candRunnerTrackN = snap.cand_runner_track_n;
+        snapshot.candRunnerVotes = snap.cand_runner_votes;
+        snapshot.candCount = snap.cand_count;
     } catch (...) {
         // 返回 SEARCHING 空快照，worker 下一节拍继续。
     }

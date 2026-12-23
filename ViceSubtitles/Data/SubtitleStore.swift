@@ -298,6 +298,11 @@ final class SubtitleStore {
         let slug = Self.songSlug(title)
         guard !slug.isEmpty else { return [] }
         if let mapped = songStationMap()[slug] { return mapped }
+        // 0.1.25：静态映射兜底 816/827（先于旧兜底、次于运行时 DJ speech 证据）。
+        // 未决 8 首留空不猜，View 层会直接清台不沿用上一台。
+        if let staticStation = StaticStationMapping.station(forSlug: slug) {
+            return [staticStation]
+        }
         // 静态兜底（0.1.14）：官方曲目表里明确归属、但包内没有对应 DJ
         // 介绍片段的歌曲（真机反馈 3 首切歌后显示未识别电台）。
         if let fallback = Self.fallbackSongStations[slug] { return fallback }
@@ -336,6 +341,28 @@ final class SubtitleStore {
         // 串场 slug，官方曲目表明确归属 Symphony FM（Rio 核查）。
         "mozart_sinfonia_concertante": ["Symphony FM"],
     ]
+
+    /// 0.1.25：是否算「可读歌词」cue——排除「纯音乐，请欣赏」占位与整句方括号
+    /// 非歌词标注（如 [wordless vocals]/[无词人声]/[Chorus fragment: …]），
+    /// 供聆听态标记判断整轨无歌词（纯音乐/无词人声）与前奏倒计时。
+    static func isLyricCue(_ line: SubtitleLine) -> Bool {
+        let zh = line.textZH.trimmingCharacters(in: .whitespacesAndNewlines)
+        let en = line.textEN.trimmingCharacters(in: .whitespacesAndNewlines)
+        if zh == "纯音乐，请欣赏" { return false }
+        func bracketed(_ text: String) -> Bool {
+            (text.hasPrefix("[") && text.hasSuffix("]"))
+                || (text.hasPrefix("［") && text.hasSuffix("］"))
+        }
+        if !zh.isEmpty { return !bracketed(zh) }
+        if !en.isEmpty { return !bracketed(en) }
+        return false
+    }
+
+    /// 0.1.25：该歌名是否属于静态映射表明确留空的未决 8 首（不沿用上一台）。
+    static func isUnresolvedStationSong(_ title: String) -> Bool {
+        let slug = songSlug(title)
+        return !slug.isEmpty && StaticStationMapping.unresolvedSlugs.contains(slug)
+    }
 
     /// 后台预热歌曲→电台映射：首次构建要扫 radio speech 3417 行，
     /// 不能落在识别中主线程的首个 music step 上。

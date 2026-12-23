@@ -36,6 +36,14 @@ struct ResourcePackView: View {
                 Text("基础资源包")
             }
 
+            // 0.1.25 字幕增量 v1.3.0（纯字幕；独立 Release 资产 packs-v1.3.0）。
+            Section {
+                incrementRow
+                infoCard("只整文件替换 music/subtitles.sqlite：827 轨不变，cue 32,797 → 33,869（净增 1,072，校正 43 首歌的歌词/时间轴），下载仅约 1.7 MB。不重下基础包、更不重下 1.83 GiB 警用包；指纹索引 fp_index 不变。安装采用原子替换，失败保留旧字幕库。")
+            } header: {
+                Text("字幕增量 v1.3.0")
+            }
+
             Section {
                 Toggle("启用警用对讲库", isOn: $resourcePackManager.policePackEnabled)
                 packRow(kind: .police)
@@ -96,6 +104,71 @@ struct ResourcePackView: View {
             // 兜底通道改为下方手动按钮触发。
         }
     }
+
+    /// 0.1.25 字幕增量行：状态 + 安装按钮（下载/校验/替换期间显示进度指示）。
+    @ViewBuilder
+    private var incrementRow: some View {
+        let state = resourcePackManager.incrementState
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
+                    .fill(LinearGradient(colors: [VicePalette.neonPink, VicePalette.nightPurple],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("歌曲字幕增量包（约 1.7 MB）")
+                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 6) {
+                    switch state {
+                    case .installed:
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(VicePalette.palmGreen)
+                    case .failed:
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                    case .downloading, .installing:
+                        ProgressView().controlSize(.mini)
+                    default:
+                        Circle().fill(Color.secondary).frame(width: 7, height: 7)
+                    }
+                    Text(state.statusText)
+                        .font(.footnote)
+                        .foregroundColor(stateColor(for: state))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            switch state {
+            case .downloading, .installing:
+                EmptyView()
+            case .installed:
+                EmptyView()
+            case .failed:
+                Button("重试") { resourcePackManager.installMusicIncrement() }
+                    .buttonStyle(.bordered)
+            case .idle:
+                Button("安装增量") { resourcePackManager.installMusicIncrement() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(resourcePackManager.state(for: .base) != .ready)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func stateColor(for state: IncrementInstallState) -> Color {
+        switch state {
+        case .installed: return VicePalette.palmGreen
+        case .failed: return .orange
+        case .downloading, .installing: return secondaryOrAccent
+        default: return .secondary
+        }
+    }
+
+    private var secondaryOrAccent: Color { accentOnBackground }
 
     /// 说明 info 卡：原 section footer 的常规说明拆到此处，
     /// 语义图标 info.circle.fill + 主题色描边，不再挤在 footer 小字里。

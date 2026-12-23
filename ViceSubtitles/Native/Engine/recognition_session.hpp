@@ -68,6 +68,13 @@ struct StepSnapshot {
     uint32_t bg_lib_index = 0;
     uint32_t bg_track_n = 0;
     double bg_pos_sec = 0.0;
+
+    // 0.1.25 候选投票诊断（警用匹配每步候选名/票数/领先幅度）。
+    uint32_t cand_top_track_n = 0;
+    uint32_t cand_top_votes = 0;
+    uint32_t cand_runner_track_n = 0;
+    uint32_t cand_runner_votes = 0;
+    uint32_t cand_count = 0;
 };
 
 /**
