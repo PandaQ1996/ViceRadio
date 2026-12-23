@@ -24,6 +24,10 @@ struct XboxP0View: View {
         .tint(settings.accentTheme.color)
         .navigationTitle("Xbox 串流（P0 测试）")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // 回到本页时若存在未完成的设备码登录（例如从浏览器切回），继续轮询。
+            xbox.resumePendingSignInIfNeeded()
+        }
     }
 
     private var isSignedIn: Bool {
@@ -93,6 +97,9 @@ struct XboxP0View: View {
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
+                    Text("在浏览器输入验证码并完成登录后，回到 App 本页会自动继续，无需重新获取验证码。验证码有效期内即使 App 被系统关闭，重新打开也会自动接上。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                     Button("取消登录", role: .cancel) {
                         copied = false
                         xbox.cancelSignIn()

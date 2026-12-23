@@ -112,6 +112,9 @@ final class XboxStreamController: ObservableObject {
 
     private var authTask: Task<Void, Never>?
     private var authGeneration = 0
+    /// 本机待完成的设备码登录（与 XboxTokenStore 持久化副本同步）；pollingActive = 轮询任务正在跑。
+    private var pendingLogin: MicrosoftAuth.PendingLogin?
+    private var pollingActive = false
 
     private var sessionTask: Task<Void, Never>?
     private var sessionGeneration = 0
@@ -155,32 +158,43 @@ final class XboxStreamController: ObservableObject {
     // MARK: - 微软账号登录（设备码）
 
     private func restoreAuthIfPossible() {
-        guard let token = XboxTokenStore.load() else {
-            auth = .signedOut
+        if let token = XboxTokenStore.load() {
+            msaToken = token
+            auth = .verifying
+            authGeneration += 1
+            let gen = authGeneration
+            pendingLogin = nil
+            XboxTokenStore.clearPendingLogin()
+            DiagnosticLog.shared.log("XBOX-AUTH", "发现本机已保存的登录，刷新 Xbox 令牌…")
+            authTask = Task { [weak self] in await self?.fetchTokensAndFinish(gen: gen) }
             return
         }
-        msaToken = token
-        auth = .verifying
-        authGeneration += 1
-        let gen = authGeneration
-        DiagnosticLog.shared.log("XBOX-AUTH", "发现本机已保存的登录，刷新 Xbox 令牌…")
-        authTask = Task { [weak self] in await self?.fetchTokensAndFinish(gen: gen) }
+        auth = .signedOut
+        // App 在浏览器登录期间被系统回收（进程重启）：本机还留着未过期的设备码，继续轮询换取 token。
+        resumePendingSignInIfNeeded()
     }
 
-    /// 开始设备码登录（对话框显示 8 位码 + 微软官方链接），并在后台轮询到完成。
+    /// 开始设备码登录（页面显示 8 位码 + 微软官方链接），并在后台轮询到完成。
     func beginSignIn() {
         authTask?.cancel()
+        authTask = nil
+        pollingActive = false
         authGeneration += 1
         let gen = authGeneration
+        pendingLogin = nil
+        XboxTokenStore.clearPendingLogin()
         auth = .requestingCode
         DiagnosticLog.shared.log("XBOX-AUTH", "开始设备码登录（向微软请求设备码）")
-        authTask = Task { [weak self] in await self?.runSignIn(gen: gen) }
+        authTask = Task { [weak self] in await self?.requestDeviceCodeAndPoll(gen: gen) }
     }
 
     func cancelSignIn() {
         authTask?.cancel()
         authTask = nil
+        pollingActive = false
         authGeneration += 1
+        pendingLogin = nil
+        XboxTokenStore.clearPendingLogin()
         auth = .signedOut
         DiagnosticLog.shared.log("XBOX-AUTH", "已取消设备码登录")
     }
@@ -188,44 +202,110 @@ final class XboxStreamController: ObservableObject {
     func signOut() {
         authTask?.cancel()
         authTask = nil
+        pollingActive = false
         authGeneration += 1
         stopSession(reason: "退出登录")
         msaToken = nil
         xhomeToken = nil
         gamertag = nil
+        pendingLogin = nil
         XboxTokenStore.clear()
+        XboxTokenStore.clearPendingLogin()
         consoles = []
         auth = .signedOut
         DiagnosticLog.shared.log("XBOX-AUTH", "已退出登录并清除本机 token")
     }
 
-    private func runSignIn(gen: Int) async {
+    /// App 回到前台 / 重新打开时调用（主线程）：
+    /// 若本机有未过期的待完成设备码登录且当前没有轮询在跑（典型：App 在浏览器登录期间被系统回收后重启），
+    /// 恢复「等待登录」界面并立即补查一次 token。正在跑轮询时（只是切后台挂起）不重启，避免重复取 token。
+    func resumePendingSignInIfNeeded() {
+        guard !pollingActive else { return }
+        switch auth {
+        case .requestingCode, .verifying, .signedIn:
+            return
+        case .awaitingCode, .signedOut, .failed:
+            break
+        }
+        guard msaToken == nil else { return }
+        guard let pending = pendingLogin ?? XboxTokenStore.loadPendingLogin() else { return }
+        let remaining = pending.expiresAt.timeIntervalSinceNow
+        guard remaining > 5 else {
+            pendingLogin = nil
+            XboxTokenStore.clearPendingLogin()
+            if case .awaitingCode = auth {
+                auth = .failed("验证码已过期（超过有效期），请重新点登录获取新验证码。")
+            }
+            DiagnosticLog.shared.log("XBOX-AUTH", "本机未完成的设备码已过期，已清除")
+            return
+        }
+        authGeneration += 1
+        let gen = authGeneration
+        pendingLogin = pending
+        pollingActive = true
+        auth = .awaitingCode(userCode: pending.code.user_code, url: pending.code.verification_uri,
+                             expiresAt: pending.expiresAt)
+        DiagnosticLog.shared.log("XBOX-AUTH", "恢复设备码轮询（剩余约 \(Int(remaining))s，立即查询一次）")
+        authTask = Task { [weak self] in
+            await self?.runPoll(pending: pending, gen: gen, pollImmediately: true)
+        }
+    }
+
+    private func requestDeviceCodeAndPoll(gen: Int) async {
         do {
             let code = try await MicrosoftAuth.startDeviceCode()
+            let pending = MicrosoftAuth.PendingLogin(code: code, startedAt: Date())
             let accepted: Bool = await MainActor.run {
                 guard gen == self.authGeneration else { return false }
+                self.pendingLogin = pending
+                self.pollingActive = true
+                XboxTokenStore.savePendingLogin(pending)
                 self.auth = .awaitingCode(userCode: code.user_code, url: code.verification_uri,
-                                          expiresAt: Date().addingTimeInterval(TimeInterval(code.expires_in)))
+                                          expiresAt: pending.expiresAt)
                 return true
             }
             guard accepted else { return }
-            DiagnosticLog.shared.log("XBOX-AUTH", "已获取设备码（有效期 \(code.expires_in)s），等待在微软官方页面完成登录")
-            let token = try await MicrosoftAuth.pollDeviceCode(code)
+            DiagnosticLog.shared.log("XBOX-AUTH", "已获取设备码（有效期 \(code.expires_in)s，已写入本机以便 App 被系统回收后继续），等待在微软官方页面完成登录")
+            await runPoll(pending: pending, gen: gen, pollImmediately: false)
+        } catch is CancellationError {
+            await MainActor.run { if gen == self.authGeneration { self.pollingActive = false } }
+        } catch {
+            DiagnosticLog.shared.log("XBOX-AUTH", "获取设备码失败：\(error.localizedDescription)")
+            await MainActor.run {
+                guard gen == self.authGeneration else { return }
+                self.pollingActive = false
+                self.auth = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// 轮询设备码直到拿到微软账号 token；成功后保存并换取 Xbox 令牌。
+    private func runPoll(pending: MicrosoftAuth.PendingLogin, gen: Int, pollImmediately: Bool) async {
+        do {
+            let token = try await MicrosoftAuth.pollDeviceCode(pending.code, notAfter: pending.expiresAt,
+                                                               pollImmediately: pollImmediately)
             let stored: Bool = await MainActor.run {
+                if gen == self.authGeneration { self.pollingActive = false }
                 guard gen == self.authGeneration else { return false }
                 self.auth = .verifying
                 self.msaToken = token
+                self.pendingLogin = nil
                 XboxTokenStore.save(token)
+                XboxTokenStore.clearPendingLogin()
                 return true
             }
             guard stored else { return }
             DiagnosticLog.shared.log("XBOX-AUTH", "设备码登录完成，开始换取 Xbox 令牌")
             await fetchTokensAndFinish(gen: gen)
         } catch is CancellationError {
+            await MainActor.run { if gen == self.authGeneration { self.pollingActive = false } }
         } catch {
-            DiagnosticLog.shared.log("XBOX-AUTH", "登录失败：\(error.localizedDescription)")
+            DiagnosticLog.shared.log("XBOX-AUTH", "设备码登录未完成：\(error.localizedDescription)")
             await MainActor.run {
+                if gen == self.authGeneration { self.pollingActive = false }
                 guard gen == self.authGeneration else { return }
+                self.pendingLogin = nil
+                XboxTokenStore.clearPendingLogin()
                 self.auth = .failed(error.localizedDescription)
             }
         }

@@ -73,4 +73,39 @@ enum XboxTokenStore {
         SecItemDelete(keychainQuery as CFDictionary)
         try? FileManager.default.removeItem(at: fileURL)
     }
+
+    // MARK: - 待完成的设备码登录（不含 token）
+
+    private static var pendingLoginURL: URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("pending-login.json")
+    }
+
+    /// 写入待完成登录（设备码 + 验证码 + 有效期起点）。仅本机、受文件保护，退出/取消/完成即删除。
+    static func savePendingLogin(_ pending: MicrosoftAuth.PendingLogin) {
+        guard let data = try? JSONEncoder().encode(pending) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            try data.write(to: pendingLoginURL,
+                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            DiagnosticLog.shared.log("XBOX-AUTH", "待完成设备码落盘失败：\(error.localizedDescription)")
+        }
+    }
+
+    static func loadPendingLogin() -> MicrosoftAuth.PendingLogin? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: pendingLoginURL),
+              let pending = try? JSONDecoder().decode(MicrosoftAuth.PendingLogin.self, from: data) else {
+            return nil
+        }
+        return pending
+    }
+
+    static func clearPendingLogin() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: pendingLoginURL)
+    }
 }
