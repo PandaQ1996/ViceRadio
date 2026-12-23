@@ -124,10 +124,16 @@ final class NativeRecognitionEngine: RecognitionEngine {
         // 路径不变。micGain 2.5->3.5（约 +2.9dB）补偿 -25dB 低电平，
         // 极限高敏的软 AGC 兜底防削波。coast/silenceDb 沿用上游。
         // 若真机出现误认回升，先把 margin 往 1.75 回调，不要先加票数。
-        let configuredMinVotes = Int(Self.settingDouble("settings.minVotes", 8).rounded())
-        let configuredMargin = Self.settingDouble("settings.margin", 1.45)
-        let configuredMicGain = Self.settingDouble("settings.micGain", 3.5)
-        let configuredSilenceDb = Self.settingDouble("settings.silenceDb", -78)
+        // 0.2.0(5)：麦克风参数只对麦克风生效；Xbox 串流用固定 profile（P0 已实测通过的值），
+        // 不受界面上的灵敏度档/三滑杆/麦克风滑杆影响。
+        let audioChoice = AudioInputChoice(
+            rawValue: UserDefaults.standard.string(forKey: "settings.audioInputChoice") ?? "") ?? .microphone
+        let usingXboxStream = audioChoice == .xboxStream
+        let configuredMinVotes = usingXboxStream
+            ? 8 : Int(Self.settingDouble("settings.minVotes", 8).rounded())
+        let configuredMargin = usingXboxStream ? 1.45 : Self.settingDouble("settings.margin", 1.45)
+        let configuredMicGain = usingXboxStream ? 3.5 : Self.settingDouble("settings.micGain", 3.5)
+        let configuredSilenceDb = usingXboxStream ? -78.0 : Self.settingDouble("settings.silenceDb", -78)
         session.configure(
             withSilenceDb: configuredSilenceDb,
             minVotes: max(4, configuredMinVotes),
@@ -138,8 +144,10 @@ final class NativeRecognitionEngine: RecognitionEngine {
         let preset = RecognitionSensitivityPreset(
             rawValue: UserDefaults.standard.string(forKey: "settings.sensitivityPreset") ?? "")
             ?? .extremePlus
-        let sensitivity = preset.sensitivityMode
-        let safeMono = UserDefaults.standard.object(forKey: "settings.micSafeMono") as? Bool ?? false
+        let sensitivity: VSSensitivityMode = usingXboxStream ? .extreme : preset.sensitivityMode
+        let safeMono = usingXboxStream
+            ? false
+            : (UserDefaults.standard.object(forKey: "settings.micSafeMono") as? Bool ?? false)
         session.configureAdvanced(with: sensitivity,
                                   micPolicy: safeMono ? .safeMono : .autoAdaptive)
 
@@ -300,7 +308,9 @@ final class NativeRecognitionEngine: RecognitionEngine {
             // 延迟补偿：真机实测字幕约滞后 0.2s（2m 距离），位置前移 0.15s 抵消采集+步进延迟；
             // 另加用户可调同步偏移（正数让字幕提前）。
             offsetSeconds: snapshot.posSec + 0.15
-                + Self.settingDouble("settings.syncOffsetMs", 0) / 1000.0,
+                + (UserDefaults.standard.string(forKey: "settings.audioInputChoice")
+                    == AudioInputChoice.xboxStream.rawValue
+                    ? 0 : Self.settingDouble("settings.syncOffsetMs", 0) / 1000.0),
             confidence: snapshot.confidence,
             votes: Int(snapshot.votes)
         ))

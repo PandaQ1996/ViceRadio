@@ -8,6 +8,7 @@ struct ResourcePackView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
+    @ObservedObject private var componentUpdater = PackComponentUpdater.shared
     /// 已点导入、等待系统复制所选文件（asCopy 复制阶段无进度 API，
     /// 回调前只能显示等待提示，防误以为没反应而取消/退出）。
     @State private var awaitingImportKind: ResourcePackKind?
@@ -42,6 +43,37 @@ struct ResourcePackView: View {
                 infoCard("只整文件替换 music/subtitles.sqlite：827 轨不变，cue 32,797 → 33,869（净增 1,072，校正 43 首歌的歌词/时间轴），下载仅约 1.7 MB。不重下基础包、更不重下 1.83 GiB 警用包；指纹索引 fp_index 不变。安装采用原子替换，失败保留旧字幕库。")
             } header: {
                 Text("字幕增量 v1.3.0")
+            }
+
+            // 0.2.0(5) 组件化更新：只下变了的组件；检查失败静默、不强制、不要求登录。
+            if !componentUpdater.available.isEmpty || componentUpdater.state != .idle {
+                Section {
+                    ForEach(componentUpdater.available) { comp in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(comp.displayName) → \(comp.version)")
+                                .font(.subheadline.weight(.semibold))
+                            Text("约 \(ByteCountFormatter.string(fromByteCount: comp.bytes, countStyle: .file))")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if !componentUpdater.state.statusText.isEmpty {
+                        Text(componentUpdater.state.statusText)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    if !componentUpdater.available.isEmpty {
+                        Button {
+                            componentUpdater.updateAll()
+                        } label: {
+                            Label("更新变了的组件", systemImage: "arrow.down.circle")
+                        }
+                        .disabled(componentUpdater.state.isBusy)
+                    }
+                    infoCard("只下载版本变了的字幕库组件（整包 SHA-256 校验，备份旧文件后原子替换，失败自动回滚）。识别本身完全离线；检查失败不会提示或阻断使用，不要求登录。")
+                } header: {
+                    Text("字幕库组件更新")
+                }
             }
 
             Section {
@@ -102,6 +134,8 @@ struct ResourcePackView: View {
             resourcePackManager.refreshStatesFromDisk()
             // 0.1.9：进页面不自动扫描/导入 Documents，防闪退循环；
             // 兜底通道改为下方手动按钮触发。
+            // 0.2.0(5)：静默检查组件 manifest（离线/失败不打扰，24 小时内最多一次）。
+            componentUpdater.checkIfNeeded()
         }
     }
 

@@ -198,6 +198,9 @@ struct SettingsView: View {
                 Text("默认 3.5× / -78 dB / 0 ms。摆放：尽量靠近电视/音箱、麦克风不要被遮挡；避免放在桌面共振/遮挡处（可垫软物、别贴桌面），电平以诊断页约 -20～-12 dB 为宜。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
+                Text("以上灵敏度与麦克风参数只对「麦克风」音源生效；主界面选择「Xbox 串流」时使用固定 profile（8 票 / 1.45 / 350ms / 3.5× / -78dB / 极限 / 自动多麦 / 0ms），不受这些滑杆影响。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
             }
 
             Section("NPC 路人对话浮层（0.1.25）") {

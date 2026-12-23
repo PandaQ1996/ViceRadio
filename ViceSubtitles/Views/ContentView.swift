@@ -22,6 +22,10 @@ struct ContentView: View {
     @State private var autoChromeWorkItem: DispatchWorkItem?
     /// 0.1.24 首次安装/基础包未就绪：直接进入资源包下载页。
     @State private var showFirstLaunchPack = false
+    /// 0.2.0(5)：Xbox 串流状态（主界面分段控件与开始按钮），以及一键连接面板 / 首次说明。
+    @ObservedObject private var xbox = XboxStreamController.shared
+    @State private var showXboxQuickConnect = false
+    @State private var showXboxIntro = false
 
     /// 窗口尺寸分档（分屏/侧拉/旋转自适应，借鉴 ViceFrequency 0.3.4）：
     /// compact=侧拉小窗或三分屏，medium=半屏，regular=全屏/大半屏。
@@ -326,10 +330,23 @@ struct ContentView: View {
                     // 0.1.25 NPC 路人对话浮层：独立于主字幕、叠在最上层，不替换主字幕、不朗读。
                     if let npcLine = viewModel.npcOverlayLine {
                         npcOverlay(line: npcLine, size: size)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                            .animation(.easeInOut(duration: 0.25), value: npcLine.id)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .top).combined(with: .opacity),
+                                removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))))
+                    }
+                    // 0.2.0(5)：识别中常驻音源提示（不受自动沉浸 chrome 隐藏影响）。
+                    if viewModel.isRecognizing {
+                        activeSourceBadge(size: size)
+                    }
+                    // 0.2.0(5)：Xbox 串流掉线：暂停并明确给出「重连 / 切回麦克风」，不静默回退。
+                    if viewModel.xboxStreamLost {
+                        xboxLostBanner(size: size)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
+                // 0.2.0 NPC 浮层进退场：由状态变化驱动弹簧过渡（原先只在视图内部 .animation，
+                // 没有 withAnimation 包裹，进场/退场实际是硬切）。
+                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: viewModel.npcOverlayLine)
                 .frame(width: size.width, height: size.height)
             }
             .ignoresSafeArea(.all)
@@ -356,6 +373,27 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingView()
+            }
+            .sheet(isPresented: $showXboxQuickConnect) {
+                XboxQuickConnectView()
+                    .environmentObject(settings)
+                    .environmentObject(viewModel)
+            }
+            .alert("Xbox 串流（实验性）", isPresented: $showXboxIntro) {
+                Button("取消", role: .cancel) { }
+                Button("我了解，继续") {
+                    UserDefaults.standard.set(true, forKey: "settings.xboxFirstUseAcknowledged")
+                    viewModel.armXboxAutoStart()
+                    showXboxQuickConnect = true
+                }
+            } message: {
+                Text("通过 xHome 局域网协议连接你的 Xbox 主机，只取游戏音频用于识别：iPad 不出声、不显示画面，电视照常出声（须在主机关闭「连接耳机时静音扬声器」）。\n\n该协议不是微软官方接口（与 Greenlight 同款客户端身份），存在账号被限制的理论风险；只在识别期间建连，停止即断开并删除主机会话。App 不接触微软密码。\n\n首次使用会依次引导微软设备码登录、选择主机并连接，串流就绪后自动开始识别。")
+            }
+            .onChange(of: settings.audioInputChoice) { choice in
+                // 从 Xbox 串流切回麦克风且未在识别：同时释放主机会话（不待机常连）。
+                if choice == .microphone, xbox.isStreaming, !viewModel.isRecognizing {
+                    xbox.stopSession(reason: "切换到麦克风")
+                }
             }
             .fullScreenCover(isPresented: $showFirstLaunchPack) {
                 NavigationStack {
@@ -728,57 +766,119 @@ struct ContentView: View {
         .allowsHitTesting(false)
     }
 
-    /// 0.1.25 NPC 路人对话浮层：顶部居中、主字幕层之上；风格区别于主字幕
-    /// （玉色描边 + 「NPC 路人」小标），不接管主字幕、不做 TTS。
+    /// 0.1.25 NPC 路人对话浮层（0.2.0 视觉重做）：顶部居中、主字幕层之上；独立于主字幕、不做 TTS。
+    /// 造型：深色毛玻璃圆角卡 + 玉→青渐变细描边 + 左侧「声纹引号」标（右上玉色小光点）+ 标题行，
+    /// 中英分层（中文 17pt 半粗 / 英文 12.5pt 弱化），换句交叉淡入；进退场由外层弹簧过渡驱动。
     private func npcOverlay(line: SubtitleLine, size: CGSize) -> some View {
         let zh = line.textZH.trimmingCharacters(in: .whitespacesAndNewlines)
         let en = line.textEN.trimmingCharacters(in: .whitespacesAndNewlines)
         let showZH = settings.languageMode != .englishOnly && !zh.isEmpty
-        let showEN = settings.languageMode != .chineseOnly && !en.isEmpty
-        return VStack {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    Image(systemName: "person.wave.2.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("NPC 路人")
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(0.4)
-                }
-                .foregroundColor(VicePalette.palmGreen)
-                if showZH {
-                    Text(zh)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                }
-                if showEN, !(showZH && en == zh) {
-                    Text(en)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.white.opacity(0.78))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                }
+        let showEN = settings.languageMode != .chineseOnly && !en.isEmpty && !(showZH && en == zh)
+        let jade = VicePalette.palmGreen
+        let cyan = VicePalette.bayCyan
+        let compact = windowClass(for: size) == .compact
+        let cardWidth = min(460, max(220, size.width - 84))
+
+        let badge = ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [jade.opacity(0.34), cyan.opacity(0.18)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [jade.opacity(0.92), cyan.opacity(0.48)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing),
+                              lineWidth: 1)
+            Image(systemName: "quote.bubble.fill")
+                .font(.system(size: compact ? 12.5 : 14.5, weight: .semibold))
+                .foregroundColor(jade)
+        }
+        .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
+        .overlay(alignment: .topTrailing) {
+            Circle()
+                .fill(jade)
+                .frame(width: 7, height: 7)
+                .overlay(Circle().stroke(Color(red: 0.05, green: 0.07, blue: 0.10), lineWidth: 1.2))
+                .shadow(color: jade.opacity(0.9), radius: 5)
+                .offset(x: 3, y: -3)
+        }
+
+        let header = HStack(spacing: 6) {
+            Text("路人对话")
+                .font(.system(size: 10.5, weight: .heavy))
+                .tracking(1.6)
+                .foregroundColor(jade)
+            Text("NPC")
+                .font(.system(size: 9, weight: .bold))
+                .tracking(1.2)
+                .foregroundColor(.white.opacity(0.36))
+            Capsule()
+                .fill(LinearGradient(colors: [jade.opacity(0.50), cyan.opacity(0.06)],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(height: 1)
+        }
+
+        let lines = VStack(alignment: .leading, spacing: 3) {
+            if showZH {
+                Text(zh)
+                    .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineSpacing(2)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .frame(maxWidth: min(420, max(200, size.width - 96)), alignment: .leading)
+            if showEN {
+                Text(en)
+                    .font(.system(size: compact ? 11.5 : 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.70))
+                    .lineSpacing(1.5)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+
+        return VStack {
+            HStack(alignment: .top, spacing: 11) {
+                badge
+                VStack(alignment: .leading, spacing: compact ? 4 : 5) {
+                    header
+                    lines
+                        .id(line.id)   // 换句：新文本块淡入替换旧文本块（由外层 .animation 驱动）
+                        .transition(.opacity)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, 13)
+            .padding(.trailing, 15)
+            .padding(.vertical, 12)
+            .frame(width: cardWidth, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.black.opacity(0.28)))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    // 无论深浅主题都压成深色玻璃：保证白字对比（浅色主题下材质偏亮）。
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color(red: 0.045, green: 0.065, blue: 0.10)
+                            .opacity(isLightBackground ? 0.78 : 0.50))
+                    // 顶部一道极淡高光，模拟玻璃弧面。
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(LinearGradient(colors: [.white.opacity(0.09), .clear],
+                                             startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.42)))
+                }
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(VicePalette.palmGreen.opacity(0.5), lineWidth: 1.2))
-            .shadow(color: Color.black.opacity(0.35), radius: 14, y: 4)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [jade.opacity(0.62), cyan.opacity(0.26),
+                                                          Color.white.opacity(0.10)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing),
+                                  lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.42), radius: 16, y: 6)
+            .shadow(color: jade.opacity(isLightBackground ? 0.10 : 0.18), radius: 18)
             Spacer()
         }
         .padding(.horizontal, 24)
-        .padding(.top, systemTopInset + (windowClass(for: size) == .compact ? 58 : 68))
+        .padding(.top, systemTopInset + (compact ? 58 : 68))
         .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("路人对话：\(showZH ? zh : en)")
     }
 
     /// 顶栏毛玻璃胶囊（0.1.16 美化）：ultraThinMaterial 打底 + 主题色斜向
@@ -827,10 +927,10 @@ struct ContentView: View {
             HStack {
                 Spacer()
                 Button {
-                    viewModel.toggleRecognition()
+                    handleStartAction()
                 } label: {
-                    Label(viewModel.isRecognizing ? "暂停" : "开始",
-                          systemImage: viewModel.isRecognizing ? "pause.fill" : "play.fill")
+                    Label(bottomStartTitle,
+                          systemImage: viewModel.isRecognizing ? "pause.fill" : bottomStartIcon)
                         .font(.subheadline.weight(.bold))
                         // 开始态（7）：主题色渐变 + 白字，与菜单内开始按钮一致；
                         // 暂停态保留半透明胶囊，不抢字幕。
@@ -1163,6 +1263,7 @@ struct ContentView: View {
         let compact = size.width < 760
         return VStack(spacing: compact ? 12 : 14) {
             filterRow
+            audioSourceControl(compact: compact)
             if compact {
                 // 小窗堆叠：每行只放得下的内容，按钮不挤出屏幕。
                 HStack(spacing: 10) {
@@ -1263,12 +1364,183 @@ struct ContentView: View {
                 chipStroke, lineWidth: 1)))
     }
 
+    // MARK: - 0.2.0(5) 显式音源选择 / 一键连接 / 掉线恢复
+
+    private var isXboxStartMode: Bool { settings.audioInputChoice == .xboxStream }
+
+    private var startButtonTitle: String {
+        if viewModel.isRecognizing { return "停止识别" }
+        if isXboxStartMode && !xbox.isStreaming { return "连接 Xbox 并开始识别" }
+        return "开始识别"
+    }
+
+    private var startButtonIcon: String {
+        if viewModel.isRecognizing { return "stop.fill" }
+        if isXboxStartMode { return xbox.isStreaming ? "waveform" : "antenna.radiowaves.left.and.right" }
+        return "mic.fill"
+    }
+
+    private var bottomStartTitle: String {
+        if viewModel.isRecognizing { return "暂停" }
+        if isXboxStartMode && !xbox.isStreaming { return "连接 Xbox" }
+        return "开始"
+    }
+
+    private var bottomStartIcon: String {
+        if viewModel.isRecognizing { return "pause.fill" }
+        if isXboxStartMode { return xbox.isStreaming ? "waveform" : "antenna.radiowaves.left.and.right" }
+        return "play.fill"
+    }
+
+    /// 开始 / 停止按钮统一入口：麦克风直接开始；Xbox 串流未连接先走一键连接面板（首次弹实验性说明）。
+    private func handleStartAction() {
+        if viewModel.isRecognizing {
+            viewModel.stopRecognition()
+            return
+        }
+        switch settings.audioInputChoice {
+        case .microphone:
+            viewModel.startRecognition(source: .microphone)
+        case .xboxStream:
+            if xbox.isStreaming {
+                viewModel.startRecognition(source: .xboxStream)
+            } else if !UserDefaults.standard.bool(forKey: "settings.xboxFirstUseAcknowledged") {
+                showXboxIntro = true
+            } else {
+                viewModel.armXboxAutoStart()
+                showXboxQuickConnect = true
+            }
+        }
+    }
+
+    /// 待机页开始按钮上方分段控件：麦克风 / Xbox 串流（默认麦克风，记住上次选择）。
+    private func audioSourceControl(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Picker("音频源", selection: $settings.audioInputChoice) {
+                    ForEach(AudioInputChoice.allCases) { choice in
+                        Text(choice.displayName).tag(choice)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: compact ? .infinity : 300)
+                if isXboxStartMode {
+                    Text("实验性")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(VicePalette.sunsetOrange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(VicePalette.sunsetOrange.opacity(0.18)))
+                        .overlay(Capsule().strokeBorder(
+                            VicePalette.sunsetOrange.opacity(0.45), lineWidth: 1))
+                }
+                Spacer(minLength: 0)
+            }
+            Text(isXboxStartMode
+                 ? "Xbox 串流：只取主机音频（iPad 不出声、不显示画面）；使用固定识别参数，麦克风参数不生效。未连接时点下方「连接 Xbox 并开始识别」。"
+                 : "麦克风：用 iPad 聆听电视/音箱外放；灵敏度与麦克风参数生效。")
+                .font(.caption)
+                .foregroundColor(foreground.opacity(0.68))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(viewModel.isRecognizing || viewModel.isPreparing)
+    }
+
+    /// 识别中常驻音源提示（左下）。
+    private func activeSourceBadge(size: CGSize) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: viewModel.isUsingXboxAudio ? "waveform" : "mic.fill")
+                    Text(viewModel.isUsingXboxAudio ? "音源：Xbox 串流 · 实验性" : "音源：麦克风")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(foreground)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(.ultraThinMaterial)
+                    .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
+                Spacer()
+            }
+            .padding(.leading, size.width < 560 ? 16 : 36)
+            .padding(.bottom, 28)
+        }
+        .allowsHitTesting(false)
+        .accessibilityLabel(viewModel.isUsingXboxAudio ? "当前音源：Xbox 串流" : "当前音源：麦克风")
+    }
+
+    /// Xbox 串流掉线提示卡：不静默回退，给重连 / 切回麦克风两个明确按钮。
+    private func xboxLostBanner(size: CGSize) -> some View {
+        VStack {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .foregroundColor(VicePalette.sunsetOrange)
+                    Text("Xbox 串流已断开")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(foreground)
+                    Spacer(minLength: 0)
+                }
+                if !viewModel.xboxStreamLostDetail.isEmpty {
+                    Text(viewModel.xboxStreamLostDetail)
+                        .font(.caption)
+                        .foregroundColor(foreground.opacity(0.72))
+                        .lineLimit(2)
+                }
+                Text("识别已暂停，不会自动切回麦克风。请选择：")
+                    .font(.caption)
+                    .foregroundColor(foreground.opacity(0.72))
+                HStack(spacing: 10) {
+                    Button {
+                        viewModel.reconnectXboxAfterLoss()
+                    } label: {
+                        Label("重连 Xbox", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(startButtonGradient))
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        settings.audioInputChoice = .microphone
+                        viewModel.switchToMicrophoneAfterLoss()
+                    } label: {
+                        Label("切回麦克风", systemImage: "mic.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(foreground)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(chipFill)
+                                .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: min(420, max(260, size.width - 48)), alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                        .fill(Color.black.opacity(0.28)))
+                    .overlay(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                        .strokeBorder(VicePalette.sunsetOrange.opacity(0.55), lineWidth: 1)))
+            .shadow(color: .black.opacity(0.35), radius: 18, y: 6)
+            Spacer()
+        }
+        .padding(.top, systemTopInset + 70)
+        .padding(.horizontal, 24)
+    }
+
     private func startButton(compact: Bool) -> some View {
         Button {
-            viewModel.toggleRecognition()
+            handleStartAction()
         } label: {
-            Label(viewModel.isRecognizing ? "停止识别" : "开始识别",
-                  systemImage: viewModel.isRecognizing ? "stop.fill" : "mic.fill")
+            Label(startButtonTitle,
+                  systemImage: startButtonIcon)
                 .font(compact ? .subheadline.bold() : .headline.bold())
                 .foregroundColor(.white)
                 .lineLimit(1)

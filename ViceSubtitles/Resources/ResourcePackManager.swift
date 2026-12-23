@@ -266,6 +266,14 @@ enum ResourcePackConfig {
     /// 增量内 music/manifest.json 的期望值（校验解压产物）。
     static let musicIncrementTracks = 827
     static let musicIncrementCues = 33_869
+
+    // MARK: - 0.2.0(5) 组件化更新 manifest（字幕库后续增量推送入口）
+
+    /// 组件 manifest（逐组件登记版本/大小/SHA-256/下载地址/最低 App 版本）。
+    /// 离线优先：未发布或网络失败时静默跳过，不影响现有两个下载入口与离线识别。
+    static let componentManifestURL = URL(
+        string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-manifest-v1/manifest.json"
+    )!
 }
 
 /// 0.1.25 字幕增量 v1.3.0 安装状态（仅 music 字幕库，整文件原子替换）。

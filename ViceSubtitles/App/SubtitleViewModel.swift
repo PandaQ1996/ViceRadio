@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import Combine
 
 /// 识别引擎选择：Mock 演示 / Native 真引擎（C++ 指纹引擎，需基础资源包）。
 enum EngineKind: String, CaseIterable, Identifiable {
@@ -95,6 +96,13 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var xboxAudioActive = false
     /// 主界面显示用：当前正在以 Xbox 串流音频识别。
     var isUsingXboxAudio: Bool { isRecognizing && xboxAudioActive }
+    /// 0.2.0(5)：Xbox 串流识别中断线（不静默回退麦克风，显示重连 / 切回麦克风两个选择）。
+    @Published private(set) var xboxStreamLost = false
+    @Published private(set) var xboxStreamLostDetail = ""
+    private var xboxPhaseCancellable: AnyCancellable?
+    private var packUpdateCancellable: AnyCancellable?
+    /// 一键「连接 Xbox 并开始识别」或掉线后重连：串流就绪后自动以串流音频开始识别。
+    private var xboxAutoStartPending = false
     private var engine: RecognitionEngine?
     /// 后台 prepare 进行中（防重复点开始；prepare 含警用库挂载）。
     private var isPreparing = false
@@ -103,6 +111,96 @@ final class SubtitleViewModel: ObservableObject {
 
     init() {
         reloadSubtitleStore()
+        // 监听串流阶段：串流就绪后自动开始（一键连接 / 掉线重连）；识别中断线则暂停并给出选择，
+        // 绝不静默切回麦克风。
+        xboxPhaseCancellable = XboxStreamController.shared.$phase
+            .receive(on: RunLoop.main)
+            .sink { [weak self] phase in
+                self?.handleXboxPhaseChange(phase)
+            }
+        packUpdateCancellable = NotificationCenter.default.publisher(
+            for: PackComponentUpdater.didInstallNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.reloadSubtitleStore()
+            }
+    }
+
+    private func handleXboxPhaseChange(_ phase: XboxStreamPhase) {
+        switch phase {
+        case .streaming:
+            if xboxAutoStartPending {
+                xboxAutoStartPending = false
+                xboxStreamLost = false
+                statusText = "Xbox 串流已就绪，正在开始识别…"
+                startRecognition(source: .xboxStream)
+            }
+        case .failed(let message):
+            let wasPending = xboxAutoStartPending
+            xboxAutoStartPending = false
+            if isRecognizing && xboxAudioActive {
+                stopRecognition()
+                xboxStreamLost = true
+                xboxStreamLostDetail = message
+                statusText = "Xbox 串流已断开"
+                diagnosticLog.log("XBOX-STREAM", "识别中串流失败：\(message)")
+            } else if wasPending {
+                xboxStreamLost = true
+                xboxStreamLostDetail = message
+                statusText = "Xbox 串流连接失败"
+            }
+        case .idle:
+            // 手动停止识别时 stopRecognition 会先把 xboxAudioActive 置 false，再断开会话；
+            // 因此这里只捕获「识别中仍为串流源但会话已结束」的异常掉线。
+            if isRecognizing && xboxAudioActive {
+                stopRecognition()
+                xboxStreamLost = true
+                xboxStreamLostDetail = "主机会话已结束"
+                statusText = "Xbox 串流已断开"
+                diagnosticLog.log("XBOX-STREAM", "识别中串流会话结束（未主动停止）")
+            }
+        case .connecting:
+            if xboxAutoStartPending { statusText = "正在连接 Xbox 串流…" }
+        }
+    }
+
+    /// 掉线后「重连」：重新建连，就绪后自动恢复以串流音频识别。
+    func reconnectXboxAfterLoss() {
+        xboxStreamLost = false
+        xboxStreamLostDetail = ""
+        xboxAutoStartPending = true
+        statusText = "正在重连 Xbox 串流…"
+        diagnosticLog.log("XBOX-STREAM", "用户选择重连 Xbox 串流")
+        XboxStreamController.shared.connectAndStream()
+    }
+
+    /// 掉线后「切回麦克风」：明确由用户选择，不自动回退；记住选择并直接开始麦克风识别。
+    func switchToMicrophoneAfterLoss() {
+        xboxStreamLost = false
+        xboxStreamLostDetail = ""
+        xboxAutoStartPending = false
+        UserDefaults.standard.set(AudioInputChoice.microphone.rawValue,
+                                  forKey: "settings.audioInputChoice")
+        diagnosticLog.log("XBOX-STREAM", "用户选择切回麦克风识别")
+        // 给设置对象同步一次（主界面使用同一 UserDefaults 键）。
+        if !isRecognizing && !isPreparing {
+            startRecognition(source: .microphone)
+        }
+    }
+
+    /// 一键连接：由连接面板在开始建连时调用，标记“就绪后自动开始识别”。
+    func armXboxAutoStart() {
+        xboxStreamLost = false
+        xboxStreamLostDetail = ""
+        xboxAutoStartPending = true
+    }
+
+    func cancelXboxAutoStart() {
+        xboxAutoStartPending = false
+        if !isRecognizing {
+            xboxStreamLost = false
+            xboxStreamLostDetail = ""
+        }
     }
 
     // MARK: - 启停识别
@@ -119,8 +217,10 @@ final class SubtitleViewModel: ObservableObject {
     /// （此前固定走麦克风，导致连接串流后在主界面点开始仍是麦克风在听电视外放；
     /// 2026-12-23 日志：串流期间开始识别走了 AVAudioSessionCategoryRecord + MicrophoneBuiltIn。）
     func startRecognition() {
-        let source: RecognitionAudioSource = XboxStreamController.shared.isStreaming ? .xboxStream : .microphone
-        startRecognition(source: source)
+        // 0.2.0(5)：按显式选择（默认麦克风，记住上次选择）走对应音源，不再自动判断。
+        let raw = UserDefaults.standard.string(forKey: "settings.audioInputChoice") ?? ""
+        let choice = AudioInputChoice(rawValue: raw) ?? .microphone
+        startRecognition(source: choice == .xboxStream ? .xboxStream : .microphone)
     }
 
     /// 0.2.0 P0：source = .xboxStream 时用 Xbox xHome 串流音频（XboxPCMSink）代替麦克风，
@@ -138,6 +238,13 @@ final class SubtitleViewModel: ObservableObject {
             }
         }
         xboxSourceRequested = (source == .xboxStream)
+        if source == .xboxStream {
+            // 引擎 prepare 从 UserDefaults 读取音源选择以套用串流固定 profile；
+            // 这里同步一次（含从 P0 测试页直接启动的路径）。
+            UserDefaults.standard.set(AudioInputChoice.xboxStream.rawValue,
+                                      forKey: "settings.audioInputChoice")
+            xboxStreamLost = false
+        }
         // 每次开始前重新定位字幕库：警用包常在 App 启动后才导入就绪，
         // 只靠 init/基础包状态变化刷新会漏掉 police store——引擎 prepare
         // 自己定位得到警用库能认出轨，UI 却无库可查、字幕/内容全空
@@ -294,6 +401,11 @@ final class SubtitleViewModel: ObservableObject {
 
     /// 本次生效的识别/麦克风参数格式化（0.1.25 起以日志中的参数为准）。
     private func captureParamLine() -> String {
+        // 串流固定 profile：不读取界面上的麦克风参数（须与 NativeRecognitionEngine.prepare 保持一致）。
+        if UserDefaults.standard.string(forKey: "settings.audioInputChoice")
+            == AudioInputChoice.xboxStream.rawValue {
+            return "minVotes=8 margin=1.45 step=350ms micGain=3.5 silenceDb=-78 syncOffset=0ms 灵敏度=极限+（串流固定 profile，麦克风参数不生效）"
+        }
         let defaults = UserDefaults.standard
         func param(_ key: String, _ fallback: Double) -> Double {
             (defaults.object(forKey: key) as? Double) ?? fallback
@@ -319,6 +431,7 @@ final class SubtitleViewModel: ObservableObject {
 
     func stopRecognition() {
         xboxSourceRequested = false
+        xboxStreamLost = false
         if xboxAudioActive {
             xboxAudioActive = false
             XboxPCMSink.shared.setHandler(nil)

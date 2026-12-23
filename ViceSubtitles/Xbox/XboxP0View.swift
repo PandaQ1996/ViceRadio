@@ -253,6 +253,7 @@ struct XboxP0View: View {
         Section("识别验证") {
             Button {
                 viewModel.engineKind = .native
+                settings.audioInputChoice = .xboxStream
                 viewModel.startRecognition(source: .xboxStream)
             } label: {
                 Label("用 Xbox 音频开始识别", systemImage: "captions.bubble")
@@ -268,7 +269,7 @@ struct XboxP0View: View {
             Text("识别状态：\(viewModel.statusText)")
                 .font(.footnote)
                 .foregroundColor(.secondary)
-            Text("已连接串流时，主界面底部「开始识别」也会自动使用 Xbox 串流音频（不再走 iPad 麦克风）；主界面识别中会显示「Xbox 串流电平 / 识别中（Xbox 串流音频）」。未连接串流时主界面仍使用 iPad 麦克风。")
+            Text("0.2.0(5) 起主界面待机页开始按钮上方有「麦克风 / Xbox 串流」分段控件（默认麦克风、记住上次选择）；选 Xbox 串流未连接时按钮为「连接 Xbox 并开始识别」，一键完成登录、选主机、建连并自动开始识别。识别中左下常驻显示当前音源；本页按钮仍可用于单独验证。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
             if let station = viewModel.stationName, !station.isEmpty {

@@ -180,6 +180,29 @@ enum RecognitionSource: String, CaseIterable, Identifiable {
 
 /// 识别灵敏度五档预设（0.1.25）：与「命中票数下限 / 判定余量 / 步进间隔」三滑杆联动。
 /// 极限+ 为默认 8 票 / 1.45 / 350ms；其余档位逐级收紧。
+/// 0.2.0(5) 音频输入源显式选择（主界面分段控件）：默认麦克风，记住上次选择。
+/// 串流时所有麦克风参数不生效，引擎使用固定 profile（见 NativeRecognitionEngine.prepare）。
+enum AudioInputChoice: String, CaseIterable, Identifiable {
+    case microphone
+    case xboxStream
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .microphone: return "麦克风"
+        case .xboxStream: return "Xbox 串流"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .microphone: return "mic.fill"
+        case .xboxStream: return "waveform"
+        }
+    }
+}
+
 enum RecognitionSensitivityPreset: String, CaseIterable, Identifiable {
     case extremePlus
     case high
@@ -266,6 +289,8 @@ final class AppSettings: ObservableObject {
         static let micMeasurementMode = "settings.micMeasurementMode"
         static let micSafeMono = "settings.micSafeMono"
         static let npcOverlayEnabled = "settings.npcOverlayEnabled"
+        // 0.2.0(5) 音频输入源显式选择：麦克风（默认）/ Xbox 串流（实验性），记住上次选择。
+        static let audioInputChoice = "settings.audioInputChoice"
     }
 
     /// 字幕字号（英文行基准，中文行按比例缩放）。范围见 fontSizeRange。
@@ -380,6 +405,11 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(npcOverlayEnabled, forKey: Keys.npcOverlayEnabled) }
     }
 
+    /// 0.2.0(5) 音频输入源：麦克风（默认）或 Xbox 串流（实验性）；记住上次选择。
+    @Published var audioInputChoice: AudioInputChoice {
+        didSet { UserDefaults.standard.set(audioInputChoice.rawValue, forKey: Keys.audioInputChoice) }
+    }
+
     /// 当前参数是否与某一档预设完全一致；否则为手动微调。
     var matchingPreset: RecognitionSensitivityPreset? {
         RecognitionSensitivityPreset.allCases.first {
@@ -433,5 +463,7 @@ final class AppSettings: ObservableObject {
         micMeasurementMode = defaults.object(forKey: Keys.micMeasurementMode) as? Bool ?? true
         micSafeMono = defaults.object(forKey: Keys.micSafeMono) as? Bool ?? false
         npcOverlayEnabled = defaults.object(forKey: Keys.npcOverlayEnabled) as? Bool ?? false
+        audioInputChoice = AudioInputChoice(
+            rawValue: defaults.string(forKey: Keys.audioInputChoice) ?? "") ?? .microphone
     }
 }
