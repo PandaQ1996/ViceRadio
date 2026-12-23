@@ -177,7 +177,7 @@ final class XboxMessageChannel: XboxDataChannel {
     }
 }
 
-/// input 通道：只发一次客户端元数据（15 字节），不发手柄/键鼠输入；只读服务器元数据。
+/// input 通道：客户端元数据 + 开机后 1 秒中性手柄报告（仅防主机按无客户端踢会话），不发送真实输入；只读服务器元数据。
 final class XboxInputChannel: XboxDataChannel {
     let startTime = CACurrentMediaTime()
     private var sequence: UInt32 = 0
@@ -198,6 +198,33 @@ final class XboxInputChannel: XboxDataChannel {
         u32(0)
         f64(nowMs)
         data.append(1)
+        send(data)
+    }
+
+    /// 中性手柄输入报告（report type 2）：pad 0 无按键、双摇杆回中、扳机为 0。
+    /// 主机在会话开始后约 60 秒内没收到任何 input 报告时，会以 KickForNoClientConnection 主动结束会话；
+    /// 与 iGreenLight「controller on console（被动模式）」一致：只需在开头发约 1 秒中性报告，
+    /// 之后主机保持会话，不注册常驻虚拟手柄、不发送真实输入，也不影响主机端本地手柄。
+    func sendNeutralGamepad(index: UInt8 = 0) {
+        var data = Data()
+        func u8(_ v: UInt8) { data.append(v) }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func i16(_ v: Int16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func u32be(_ v: UInt32) { withUnsafeBytes(of: v.bigEndian) { data.append(contentsOf: $0) } }
+        func f64(_ v: Double) { withUnsafeBytes(of: v.bitPattern.littleEndian) { data.append(contentsOf: $0) } }
+        sequence &+= 1
+        u16(2)                  // gamepad
+        u32(sequence)
+        f64(nowMs)
+        u8(1)                   // 1 frame
+        u8(index)
+        u16(0)                  // button mask
+        i16(0); i16(0)          // left stick
+        i16(0); i16(0)          // right stick
+        u16(0); u16(0)          // left / right trigger
+        u32(1)                  // PhysicalPhysicality
+        u32be(1)                // VirtualPhysicality（Greenlight 写大端）
         send(data)
     }
 

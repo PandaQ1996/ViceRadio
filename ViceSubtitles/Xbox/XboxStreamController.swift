@@ -624,11 +624,12 @@ final class XboxStreamController: ObservableObject {
 
     private func wire(_ rtc: XboxWebRTCClient, gen: Int) {
         rtc.message.onHandshake = { [weak self, weak rtc] in
-            // 被动模式：不注册手柄、不发输入；只做授权 + 请求最低档 720p + 客户端元数据。
+            // 被动模式：不发送真实输入；授权 + 请求最低档 720p + 客户端元数据，并做 1 秒中性输入问候防主机踢会话。
             rtc?.control.sendAuthorization()
             rtc?.control.requestResolution("720")
             rtc?.input.sendClientMetadata()
-            DiagnosticLog.shared.log("XBOX-STREAM", "message 握手完成：已发送授权、720p 分辨率请求与客户端元数据")
+            if let rtc { self?.startInputHello(rtc: rtc) }
+            DiagnosticLog.shared.log("XBOX-STREAM", "message 握手完成：已发送授权、720p 分辨率请求与客户端元数据（输入问候 1 秒）")
             DispatchQueue.main.async {
                 guard let self, gen == self.sessionGeneration else { return }
                 self.handshakeDone = true
@@ -698,6 +699,31 @@ final class XboxStreamController: ObservableObject {
                     DiagnosticLog.shared.log("XBOX-STREAM", "keepalive 失败：\(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    /// iGreenLight InputPump 被动模式「输入问候」：
+    /// 注册 pad 0，每 16ms 发一帧中性 input 报告，持续 1 秒后补发一帧并 gamepadChanged(added:false) 释放。
+    /// 原因：主机会在会话开始约 60 秒内没看到任何 input 报告时以 KickForNoClientConnection 结束会话；
+    /// 1 份报告足以让主机认定有客户端，之后保持静默会话。不发送真实输入，也不长期占用虚拟手柄。
+    /// 全部在 rtc.queue 上执行；断开时 rtc 被清空，弱引用链自然停止。
+    private func startInputHello(rtc: XboxWebRTCClient) {
+        rtc.control.gamepadChanged(index: 0, added: true)
+        DiagnosticLog.shared.log("XBOX-STREAM", "输入问候开始：注册 pad 0，16ms 中性报告持续 1 秒（防主机 60 秒无输入踢会话）")
+        sendInputHelloTick(rtc: rtc, start: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    private func sendInputHelloTick(rtc: XboxWebRTCClient, start: UInt64) {
+        rtc.input.sendNeutralGamepad()
+        let elapsed = DispatchTime.now().uptimeNanoseconds &- start
+        if elapsed < 1_000_000_000 {
+            rtc.queue.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self, weak rtc] in
+                guard let self, let rtc else { return }
+                self.sendInputHelloTick(rtc: rtc, start: start)
+            }
+        } else {
+            rtc.control.gamepadChanged(index: 0, added: false)
+            DiagnosticLog.shared.log("XBOX-STREAM", "输入问候结束：已释放虚拟 pad 0（不发送真实输入，主机本地手柄不受影响）")
         }
     }
 
