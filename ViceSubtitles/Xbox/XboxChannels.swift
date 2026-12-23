@@ -80,6 +80,12 @@ final class XboxControlChannel: XboxDataChannel {
         sendJSON(["message": "userRequestedResolutionUpdate", "resolutionAlias": alias])
     }
 
+    /// 注册 / 释放虚拟手柄槽位（与 Greenlight 一致）。输入问候期间临时注册 pad 0，1 秒后释放。
+    func gamepadChanged(index: Int, added: Bool) {
+        sendJSON(["message": "gamepadChanged", "gamepadIndex": index, "wasAdded": added])
+        DiagnosticLog.shared.log("XBOX-CH", "control 发送 gamepadChanged pad \(index) \(added ? "added" : "removed")")
+    }
+
     override func didReceive(_ data: Data, binary: Bool) {
         let text = String(data: data, encoding: .utf8) ?? "\(data.count)B"
         DiagnosticLog.shared.log("XBOX-CH", "control 收到：\(text.prefix(160))")
