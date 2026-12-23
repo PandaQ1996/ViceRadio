@@ -238,6 +238,9 @@ final class SubtitleViewModel: ObservableObject {
             }
         }
         xboxSourceRequested = (source == .xboxStream)
+        // 0.2.0(6)：记录「本次实际识别音源」，引擎按它套用串流固定 profile，
+        // 不再按界面上的选择判断（避免登录面板打开、尚未开始识别时误判）。
+        UserDefaults.standard.set(source == .xboxStream, forKey: "settings.xboxAudioActive")
         if source == .xboxStream {
             // 引擎 prepare 从 UserDefaults 读取音源选择以套用串流固定 profile；
             // 这里同步一次（含从 P0 测试页直接启动的路径）。
@@ -402,8 +405,7 @@ final class SubtitleViewModel: ObservableObject {
     /// 本次生效的识别/麦克风参数格式化（0.1.25 起以日志中的参数为准）。
     private func captureParamLine() -> String {
         // 串流固定 profile：不读取界面上的麦克风参数（须与 NativeRecognitionEngine.prepare 保持一致）。
-        if UserDefaults.standard.string(forKey: "settings.audioInputChoice")
-            == AudioInputChoice.xboxStream.rawValue {
+        if UserDefaults.standard.bool(forKey: "settings.xboxAudioActive") {
             return "minVotes=8 margin=1.45 step=350ms micGain=3.5 silenceDb=-78 syncOffset=0ms 灵敏度=极限+（串流固定 profile，麦克风参数不生效）"
         }
         let defaults = UserDefaults.standard

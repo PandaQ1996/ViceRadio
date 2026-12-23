@@ -46,8 +46,16 @@ struct ResourcePackView: View {
             }
 
             // 0.2.0(5) 组件化更新：只下变了的组件；检查失败静默、不强制、不要求登录。
-            if !componentUpdater.available.isEmpty || componentUpdater.state != .idle {
-                Section {
+            // 0.2.0(6)：自动检查开关 + 手动检查 + 事后回滚。
+            Section {
+                Toggle("自动检查组件更新", isOn: $componentUpdater.autoCheckEnabled)
+                Button {
+                    componentUpdater.checkIfNeeded(force: true)
+                } label: {
+                    Label("检查更新", systemImage: "arrow.clockwise")
+                }
+                .disabled(componentUpdater.state.isBusy)
+                if !componentUpdater.available.isEmpty {
                     ForEach(componentUpdater.available) { comp in
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(comp.displayName) → \(comp.version)")
@@ -57,23 +65,34 @@ struct ResourcePackView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-                    if !componentUpdater.state.statusText.isEmpty {
-                        Text(componentUpdater.state.statusText)
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
+                }
+                if !componentUpdater.state.statusText.isEmpty {
+                    Text(componentUpdater.state.statusText)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                if !componentUpdater.available.isEmpty {
+                    Button {
+                        componentUpdater.updateAll()
+                    } label: {
+                        Label("更新变了的组件", systemImage: "arrow.down.circle")
                     }
-                    if !componentUpdater.available.isEmpty {
+                    .disabled(componentUpdater.state.isBusy)
+                }
+                if !componentUpdater.backupVersions.isEmpty {
+                    ForEach(componentUpdater.backupVersions.keys.sorted(), id: \.self) { id in
                         Button {
-                            componentUpdater.updateAll()
+                            componentUpdater.rollback(componentId: id)
                         } label: {
-                            Label("更新变了的组件", systemImage: "arrow.down.circle")
+                            Label("回滚 \(id) 到上一版（\(componentUpdater.backupVersions[id] ?? "上一版")）",
+                                  systemImage: "arrow.uturn.backward")
                         }
                         .disabled(componentUpdater.state.isBusy)
                     }
-                    infoCard("只下载版本变了的字幕库组件（整包 SHA-256 校验，备份旧文件后原子替换，失败自动回滚）。识别本身完全离线；检查失败不会提示或阻断使用，不要求登录。")
-                } header: {
-                    Text("字幕库组件更新")
                 }
+                infoCard("只下载版本变了的字幕库组件（HTTPS 下载、manifest 验签、整包 SHA-256 校验、指纹与字幕配对校验、删除清单、备份旧文件后原子替换，失败自动回滚并保留上一版可回滚）。识别本身完全离线；关闭自动检查后不发起网络请求，检查失败不会提示或阻断使用，不要求登录。")
+            } header: {
+                Text("字幕库组件更新")
             }
 
             Section {
@@ -134,7 +153,7 @@ struct ResourcePackView: View {
             resourcePackManager.refreshStatesFromDisk()
             // 0.1.9：进页面不自动扫描/导入 Documents，防闪退循环；
             // 兜底通道改为下方手动按钮触发。
-            // 0.2.0(5)：静默检查组件 manifest（离线/失败不打扰，24 小时内最多一次）。
+            // 0.2.0(6)：静默检查组件 manifest（离线/失败不打扰，24 小时内最多一次；可关闭自动检查）。
             componentUpdater.checkIfNeeded()
         }
     }

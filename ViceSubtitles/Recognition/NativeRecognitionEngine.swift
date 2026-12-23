@@ -126,9 +126,9 @@ final class NativeRecognitionEngine: RecognitionEngine {
         // 若真机出现误认回升，先把 margin 往 1.75 回调，不要先加票数。
         // 0.2.0(5)：麦克风参数只对麦克风生效；Xbox 串流用固定 profile（P0 已实测通过的值），
         // 不受界面上的灵敏度档/三滑杆/麦克风滑杆影响。
-        let audioChoice = AudioInputChoice(
-            rawValue: UserDefaults.standard.string(forKey: "settings.audioInputChoice") ?? "") ?? .microphone
-        let usingXboxStream = audioChoice == .xboxStream
+        // 0.2.0(6)：按「本次实际识别音源」标记判断（启动识别时由 SubtitleViewModel 写入），
+        // 不按界面上的 audioInputChoice 判断，避免设备码登录面板/尚未开始识别时误判。
+        let usingXboxStream = UserDefaults.standard.bool(forKey: "settings.xboxAudioActive")
         let configuredMinVotes = usingXboxStream
             ? 8 : Int(Self.settingDouble("settings.minVotes", 8).rounded())
         let configuredMargin = usingXboxStream ? 1.45 : Self.settingDouble("settings.margin", 1.45)
@@ -308,8 +308,7 @@ final class NativeRecognitionEngine: RecognitionEngine {
             // 延迟补偿：真机实测字幕约滞后 0.2s（2m 距离），位置前移 0.15s 抵消采集+步进延迟；
             // 另加用户可调同步偏移（正数让字幕提前）。
             offsetSeconds: snapshot.posSec + 0.15
-                + (UserDefaults.standard.string(forKey: "settings.audioInputChoice")
-                    == AudioInputChoice.xboxStream.rawValue
+                + (UserDefaults.standard.bool(forKey: "settings.xboxAudioActive")
                     ? 0 : Self.settingDouble("settings.syncOffsetMs", 0) / 1000.0),
             confidence: snapshot.confidence,
             votes: Int(snapshot.votes)
