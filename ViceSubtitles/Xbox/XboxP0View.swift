@@ -105,6 +105,9 @@ struct XboxP0View: View {
                         xbox.cancelSignIn()
                     }
                 }
+                // 关键修复：同一 Form 行里放了多个按钮，默认样式下点任一按钮会同时触发同行的「取消登录」
+                //（表现为浏览器登录成功但 App 已退回未登录）。改用 borderless，各按钮只响应自己。
+                .buttonStyle(.borderless)
             case .verifying:
                 HStack(spacing: 10) {
                     ProgressView()
@@ -209,6 +212,8 @@ struct XboxP0View: View {
                 }
                 .disabled(xbox.phase == .idle)
             }
+            // 同一行两个按钮：borderless 防止点「连接」时连带触发「断开」（反之亦然）。
+            .buttonStyle(.borderless)
             HStack {
                 Label("音频 \(String(format: "%.1f", xbox.audioSeconds))s", systemImage: "waveform")
                     .font(.footnote)
