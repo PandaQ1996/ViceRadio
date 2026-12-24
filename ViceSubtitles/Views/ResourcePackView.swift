@@ -100,6 +100,14 @@ struct ResourcePackView: View {
                 packRow(kind: .police)
                     .disabled(!resourcePackManager.policePackEnabled)
                     .opacity(resourcePackManager.policePackEnabled ? 1.0 : 0.5)
+                // 0.2.0(7)：警用包 1.83 GiB 不上 Gitee，GitHub 下载不动时可用夸克网盘手动下载后外部导入。
+                if let quark = URL(string: "https://pan.quark.cn/s/30cf0990d4a6") {
+                    Link(destination: quark) {
+                        Label("夸克网盘下载警用包（手动下载后从「从文件导入」选择 police_pack.zip）",
+                              systemImage: "link")
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
                 infoCard(ResourcePackKind.police.detailText
                          + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。")
                 warningGroup(
