@@ -9,6 +9,19 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // 0.2.0(8)：重看首次使用引导提到设置页最上方（原藏在「帮助」底部不易发现，
+            // 0.2.0(7) 验收反馈设置里找不到入口）。
+            Section("入门") {
+                Button {
+                    showOnboarding = true
+                } label: {
+                    Label("重新查看首次使用引导", systemImage: "sparkles")
+                }
+                Text("5 页快速上手：资源包下载、开始识别、专注与布局、出问题时如何反馈。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("字幕显示") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -310,11 +323,6 @@ struct SettingsView: View {
                 Text("隐藏功能栏、专注模式、资源包下载等操作说明。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
-                Button {
-                    showOnboarding = true
-                } label: {
-                    Label("重看首次使用引导", systemImage: "sparkles")
-                }
             }
 
             Section("关于") {
@@ -332,7 +340,9 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showOnboarding) {
+            // 显式注入，避免个别 iPadOS 16 场景 sheet 未继承环境对象导致引导空白/无响应。
             OnboardingView()
+                .environmentObject(settings)
         }
     }
 }

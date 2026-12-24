@@ -134,7 +134,7 @@ enum ResourcePackKind: String, CaseIterable {
     var detailText: String {
         switch self {
         case .base:
-            return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。下载约 143 MiB，解压约 207 MB。"
+            return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。三包分别下载（约 143 MiB 合计），解压约 207 MB；已安装的库不重下。"
         case .police:
             return "警察对讲指纹与字幕，下载约 1.83 GiB，解压约 2.22 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
         }
@@ -274,6 +274,48 @@ enum ResourcePackConfig {
     static let componentManifestURL = URL(
         string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-manifest-v1/manifest.json"
     )!
+
+    // MARK: - 0.2.0(8) 基础包三包（按库拆分，Gitee 可直连）
+
+    /// 基础包按库拆成三包（music / radio / npc），单包均 < 100 MB 可放 Gitee
+    /// （旧 base_packs.zip 150 MB 超 Gitee 单文件上限）。App 端逐包下载 →
+    /// SHA-256 校验 → 解压 → 合并到 ResourcePacks/base/<lib>/；已装库不重下。
+    /// 发布页 https://gitee.com/PandaQ1996/ViceRadio/releases/tag/packs-v1.2.0
+    struct BaseSubPack {
+        let lib: String
+        let displayName: String
+        let version: String
+        let url: URL
+        let bytes: Int64
+        let sha256: String
+        let tracks: Int
+        let cues: Int
+    }
+
+    static let baseSubPacks: [BaseSubPack] = [
+        BaseSubPack(
+            lib: "music", displayName: "音乐库（歌曲歌词）", version: "v1.3.0",
+            url: URL(string: "https://gitee.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/base-music-full-v1.3.0.zip")!,
+            bytes: 50_327_185,
+            sha256: "af08f935baaed106435050cf8eafb82b4f6a5637282679105fa7ff106f73a2da",
+            tracks: 827, cues: 33_869),
+        BaseSubPack(
+            lib: "radio", displayName: "电台库（节目/广告/串场）", version: "v1.2.0",
+            url: URL(string: "https://gitee.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/base-radio-full-v1.2.0.zip")!,
+            bytes: 32_532_886,
+            sha256: "d36dbb84bc26c02c7531845d390c1da95c6a8f3c165c777f7002e883002fc75b",
+            tracks: 5109, cues: 33_728),
+        BaseSubPack(
+            lib: "npc", displayName: "NPC 路人对话库", version: "v1.2.0",
+            url: URL(string: "https://gitee.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/base-npc-full-v1.2.0.zip")!,
+            bytes: 67_345_340,
+            sha256: "bebf398751c25999f1acc1b23925add5f0e7c94206dc129eeee0175cfe83d785",
+            tracks: 35_485, cues: 82_134),
+    ]
+
+    static var baseSubPacksTotalBytes: Int64 {
+        baseSubPacks.reduce(0) { $0 + $1.bytes }
+    }
 }
 
 /// 0.1.25 字幕增量 v1.3.0 安装状态（仅 music 字幕库，整文件原子替换）。
@@ -456,6 +498,15 @@ final class ResourcePackManager: NSObject, ObservableObject {
     /// 本次任务开始时已有的字节数（续传时进度不回跳的下限）。
     private var initialBytes: [ResourcePackKind: Int64] = [:]
     private var loggedHTTPError: [ResourcePackKind: Bool] = [:]
+    /// 0.2.0(8) 基础包三包下载器运行态（music → radio → npc 顺序，逐包校验解压合并）。
+    private var baseSubDownloader: BaseSubPackDownloader?
+    private var baseSubQueue: [ResourcePackConfig.BaseSubPack] = []
+    private var baseSubActivePack: ResourcePackConfig.BaseSubPack?
+    private var baseSubReadyBytes: Int64 = 0
+    private var baseSubTotalBytes: Int64 = 0
+    private var baseSubSpeed: Double = 0
+    /// 每个分片当前进度（lib -> 0..1），供资源包页三行明细展示。
+    @Published private(set) var baseSubProgress: [String: Double] = [:]
 
     /// 下载完成后的完整 zip 暂存文件，直接进校验+解压。
     private func partialURL(for kind: ResourcePackKind) -> URL {
@@ -666,13 +717,27 @@ final class ResourcePackManager: NSObject, ObservableObject {
                     "\(kind.displayName) 已清理启动残留解压半成品 \(kind.directoryName).tmp")
             }
         }
+        // 0.2.0(8)：三包分片解压残留目录 / 安装备份目录清理。
+        for pack in ResourcePackConfig.baseSubPacks {
+            let tempSlice = baseSubTempDirectory(lib: pack.lib)
+            if fileManager.fileExists(atPath: tempSlice.path) {
+                try? fileManager.removeItem(at: tempSlice)
+                DiagnosticLog.shared.logPack("已清理启动残留分片解压目录 base-\(pack.lib).tmp")
+            }
+            let backup = AppPaths.packDirectory(for: .base)
+                .appendingPathComponent("\(pack.lib).bak", isDirectory: true)
+            if fileManager.fileExists(atPath: backup.path) {
+                try? fileManager.removeItem(at: backup)
+            }
+        }
         // 选择器 asCopy 临时副本：tmp 内全部 zip、Documents/Inbox 内
         // 与预期大小相等的 zip（Documents 根目录用户文件不动）。
         var cleanedBytes: Int64 = 0
         var cleanedCount = 0
-        let expectedSizes = Set(ResourcePackKind.allCases.map {
+        var expectedSizes = Set(ResourcePackKind.allCases.map {
             ResourcePackConfig.expectedBytes(for: $0)
         })
+        expectedSizes.formUnion(ResourcePackConfig.baseSubPacks.map(\.bytes))
         let scanRoots: [(URL, Bool)] = [
             (fileManager.temporaryDirectory, false),
             (AppPaths.documentsDirectory
@@ -721,6 +786,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
                     ? Double(min(partialBytes(for: kind), expected))
                         / Double(expected) : 0
                 setState(.paused(progress: progress), for: kind)
+            } else if kind == .base, let sliceProgress = baseSubPausedProgress() {
+                // 0.2.0(8)：三包分片已有部分下载，显示续传进度。
+                setState(.paused(progress: sliceProgress), for: kind)
             } else if isInstalledOutdated(kind) {
                 // 0.1.18：旧版（v1.0.0）资源包仍在盘上，但内容版本低于当前期望。
                 setState(.needsUpdate, for: kind)
@@ -742,6 +810,19 @@ final class ResourcePackManager: NSObject, ObservableObject {
         guard ResourcePackConfig.isConfigured(for: kind) else {
             setState(.failed(message: "该资源包下载地址尚未配置。"), for: kind)
             return
+        }
+        if kind == .base {
+            // 0.2.0(8)：基础包改三包下载器（Gitee 可直连）。盘上已有旧版单包
+            // base.zip（旧 partial 或完整文件）时沿用原单包续传/解压流程，不浪费已下字节。
+            if partialBytes(for: .base) > 0 {
+                DiagnosticLog.shared.logPack(
+                    "检测到旧单包 base.zip（\(partialBytes(for: .base)) 字节），沿用单包续传/解压流程")
+            } else {
+                consecutiveFailures[kind] = 0
+                bumpGeneration(for: kind)
+                startBaseSubPackDownload(generation: currentGeneration(for: kind))
+                return
+            }
         }
         consecutiveFailures[kind] = 0
         bumpGeneration(for: kind)
@@ -1256,6 +1337,21 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     /// 暂停：取消任务，partial 已下字节保留，继续时 Range 续传。
     func pauseDownload(_ kind: ResourcePackKind) {
+        if kind == .base, let downloader = baseSubDownloader {
+            bumpGeneration(for: .base)
+            baseSubDownloader = nil
+            baseSubQueue.removeAll()
+            downloader.cancel()
+            let total = baseSubTotalBytes
+            let done = baseSubReadyBytes
+                + (baseSubActivePack.map { min(baseSubPartialBytes(lib: $0.lib), $0.bytes) } ?? 0)
+            let progress = total > 0 ? Double(min(done, total)) / Double(total) : 0
+            downloadInfo[.base] = nil
+            DiagnosticLog.shared.logPack(
+                "基础资源包三包下载已暂停：已下 \(done)/\(total) 字节，继续时从分片断点续传")
+            setState(.paused(progress: progress), for: .base)
+            return
+        }
         guard case .downloading = state(for: kind),
               let task = activeTasks[kind] else { return }
         bumpGeneration(for: kind)
@@ -1277,6 +1373,21 @@ final class ResourcePackManager: NSObject, ObservableObject {
 
     func cancelDownload(_ kind: ResourcePackKind) {
         bumpGeneration(for: kind)
+        if kind == .base {
+            baseSubDownloader?.cancel()
+            baseSubDownloader = nil
+            baseSubQueue.removeAll()
+            baseSubActivePack = nil
+            baseSubReadyBytes = 0
+            baseSubTotalBytes = 0
+            baseSubSpeed = 0
+            baseSubProgress = [:]
+            downloadInfo[.base] = nil
+            for pack in ResourcePackConfig.baseSubPacks {
+                try? FileManager.default.removeItem(at: baseSubPartialURL(lib: pack.lib))
+                try? FileManager.default.removeItem(at: baseSubTempDirectory(lib: pack.lib))
+            }
+        }
         activeTasks[kind]?.cancel()
         activeTasks[kind] = nil
         closePartialHandle(for: kind)
@@ -1611,6 +1722,351 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 // 完整文件保留，点重试会直接再试解压，不重新下载。
                 setState(.failed(message: detail), for: kind)
             }
+        }
+    }
+
+    // MARK: - 0.2.0(8) 基础包三包下载器
+
+    private func baseSubPartialURL(lib: String) -> URL {
+        AppPaths.resourcePacksDirectory.appendingPathComponent("base-\(lib).zip")
+    }
+
+    private func baseSubTempDirectory(lib: String) -> URL {
+        AppPaths.resourcePacksDirectory.appendingPathComponent("base-\(lib).tmp", isDirectory: true)
+    }
+
+    private func baseSubPartialBytes(lib: String) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(
+            atPath: baseSubPartialURL(lib: lib).path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// 该分片对应库是否已安装且版本（tracks / music cues）达标。
+    private func isBaseSubPackCurrent(
+        _ pack: ResourcePackConfig.BaseSubPack,
+        located: [LibraryKind: ResourcePackFiles]
+    ) -> Bool {
+        guard let kind = LibraryKind(rawValue: pack.lib), let files = located[kind] else {
+            return false
+        }
+        guard let man = ResourcePackConfig.installedManifest(at: files.directory, lib: pack.lib),
+              let tracks = (man["tracks"] as? NSNumber)?.intValue,
+              tracks == pack.tracks else { return false }
+        if pack.lib == "music" {
+            let cues = (man["cues"] as? NSNumber)?.intValue ?? 0
+            let revision = man["subtitle_revision"] as? String
+            if cues < pack.cues && revision != "1.3.0" { return false }
+        }
+        return true
+    }
+
+    /// 资源包页用：该分片库是否已就绪（已装库不重下）。
+    func isBaseSubPackInstalled(_ pack: ResourcePackConfig.BaseSubPack) -> Bool {
+        isBaseSubPackCurrent(pack, located: AppPaths.locateBasePacks())
+    }
+
+    /// 资源包页用：该分片当前进度（0..1，已安装返回 1，未开始返回 nil）。
+    func baseSubPackProgress(for lib: String) -> Double? {
+        guard let pack = ResourcePackConfig.baseSubPacks.first(where: { $0.lib == lib }) else {
+            return nil
+        }
+        if isBaseSubPackInstalled(pack) { return 1 }
+        if baseSubActivePack?.lib == lib, let p = baseSubProgress[lib], p > 0 { return p }
+        if let p = baseSubProgress[lib], p >= 1 { return 1 }
+        let partial = baseSubPartialBytes(lib: lib)
+        guard partial > 0 else { return nil }
+        return min(1, Double(partial) / Double(pack.bytes))
+    }
+
+    /// 三包分片在盘上的续传进度（无分片返回 nil；含已安装库的字节）。
+    private func baseSubPausedProgress() -> Double? {
+        let located = AppPaths.locateBasePacks()
+        var done: Int64 = 0
+        var hasPartial = false
+        for pack in ResourcePackConfig.baseSubPacks {
+            if isBaseSubPackCurrent(pack, located: located) {
+                done += pack.bytes
+                continue
+            }
+            let partial = min(baseSubPartialBytes(lib: pack.lib), pack.bytes)
+            if partial > 0 { hasPartial = true; done += partial }
+        }
+        guard hasPartial else { return nil }
+        let total = ResourcePackConfig.baseSubPacksTotalBytes
+        return total > 0 ? Double(min(done, total)) / Double(total) : 0
+    }
+
+    private static func sha256Hex(of url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let data = (try? handle.read(upToCount: 4 * 1024 * 1024)) ?? Data()
+            if data.isEmpty { break }
+            hasher.update(data: data)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 启动三包下载：跳过已装/已达标库，只下缺的包。
+    private func startBaseSubPackDownload(generation: Int) {
+        guard baseSubDownloader == nil, baseSubActivePack == nil else { return }
+        let installed = AppPaths.locateBasePacks()
+        let forceAll = state(for: .base) == .ready && isReadyOnDisk(.base)
+        var queue: [ResourcePackConfig.BaseSubPack] = []
+        var skipped: [String] = []
+        var progressMap: [String: Double] = [:]
+        for pack in ResourcePackConfig.baseSubPacks {
+            if !forceAll, isBaseSubPackCurrent(pack, located: installed) {
+                skipped.append(pack.lib)
+                progressMap[pack.lib] = 1.0
+            } else {
+                queue.append(pack)
+                progressMap[pack.lib] = 0
+            }
+        }
+        guard !queue.isEmpty else {
+            setState(.ready, for: .base)
+            refreshIncrementStateFromDisk()
+            return
+        }
+        // 空间预检：剩余下载字节 + 解压后空间（三库解压约 180 MB，留足余量）。
+        let remaining = queue.reduce(Int64(0)) { sum, pack in
+            sum + max(0, pack.bytes - min(baseSubPartialBytes(lib: pack.lib), pack.bytes))
+        }
+        let requiredBytes = remaining + 210_000_000 + 100_000_000
+        if let available = try? AppPaths.documentsDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
+            let needGB = Double(requiredBytes) / 1_000_000_000
+            let haveGB = Double(available) / 1_000_000_000
+            DiagnosticLog.shared.logPack(
+                "基础资源包三包下载被空间预检拦截：需约 \(needGB) GB，可用约 \(haveGB) GB")
+            setState(.failed(message: String(
+                format: "存储空间不足：需预留约 %.1f GB，当前可用约 %.1f GB。", needGB, haveGB
+            )), for: .base)
+            return
+        }
+        baseSubQueue = queue
+        baseSubReadyBytes = 0
+        baseSubTotalBytes = queue.reduce(Int64(0)) { $0 + $1.bytes }
+        baseSubProgress = progressMap
+        baseSubActivePack = nil
+        baseSubSpeed = 0
+        DiagnosticLog.shared.logPack(
+            "基础资源包三包下载器启动：待下 \(queue.map(\.lib).joined(separator: "/"))，"
+            + "合计 \(baseSubTotalBytes) 字节；跳过已装 \(skipped.isEmpty ? "无" : skipped.joined(separator: "/"))"
+            + "（generation=\(generation)）")
+        downloadNextBaseSubPack()
+    }
+
+    private func downloadNextBaseSubPack() {
+        guard baseSubActivePack == nil else { return }
+        guard !baseSubQueue.isEmpty else {
+            finishBaseSubPacks()
+            return
+        }
+        let pack = baseSubQueue.removeFirst()
+        baseSubActivePack = pack
+        let generation = currentGeneration(for: .base)
+        let partial = baseSubPartialURL(lib: pack.lib)
+        let existing = baseSubPartialBytes(lib: pack.lib)
+        if existing == pack.bytes {
+            DiagnosticLog.shared.logPack(
+                "\(pack.displayName) 分片已完整（\(existing) 字节），校验 SHA-256 后合并，不重下")
+            verifyAndInstallBaseSubPack(pack, partial: partial, generation: generation)
+            return
+        }
+        if existing > pack.bytes {
+            DiagnosticLog.shared.logPack(
+                "\(pack.displayName) 分片大小异常（\(existing)/\(pack.bytes)），删除重下")
+            try? FileManager.default.removeItem(at: partial)
+        }
+        let remaining = pack.bytes - min(baseSubPartialBytes(lib: pack.lib), pack.bytes)
+        let overall = baseSubTotalBytes > 0
+            ? Double(baseSubReadyBytes + (pack.bytes - remaining)) / Double(baseSubTotalBytes) : 0
+        baseSubProgress[pack.lib] = baseSubTotalBytes > 0
+            ? Double(pack.bytes - remaining) / Double(pack.bytes) : 0
+        let info = DownloadProgress(
+            fraction: overall, bytesWritten: baseSubReadyBytes + (pack.bytes - remaining),
+            totalBytes: baseSubTotalBytes, bytesPerSecond: 0)
+        downloadInfo[.base] = info
+        setState(.downloading(progress: overall), for: .base)
+        let downloader = BaseSubPackDownloader(
+            pack: pack,
+            partialURL: partial,
+            onProgress: { [weak self] received, speed in
+                DispatchQueue.main.async {
+                    self?.handleBaseSubProgress(
+                        pack: pack, received: received, speed: speed, generation: generation)
+                }
+            },
+            onFinish: { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self, self.currentGeneration(for: .base) == generation,
+                          self.baseSubActivePack?.lib == pack.lib else { return }
+                    self.baseSubDownloader = nil
+                    switch result {
+                    case .success:
+                        self.verifyAndInstallBaseSubPack(
+                            pack, partial: partial, generation: generation)
+                    case .failure(let error):
+                        self.baseSubFail(pack: pack, error: error, keepPartial: true)
+                    }
+                }
+            })
+        baseSubDownloader = downloader
+        DiagnosticLog.shared.logPack(
+            "\(pack.displayName) 开始分片下载：\(pack.url.absoluteString)"
+            + "（\(existing)/\(pack.bytes) 字节）")
+        downloader.start()
+    }
+
+    private func handleBaseSubProgress(
+        pack: ResourcePackConfig.BaseSubPack, received: Int64, speed: Double, generation: Int
+    ) {
+        guard currentGeneration(for: .base) == generation,
+              baseSubActivePack?.lib == pack.lib else { return }
+        let clamped = min(received, pack.bytes)
+        let libFraction = pack.bytes > 0 ? Double(clamped) / Double(pack.bytes) : 0
+        let overallBytes = baseSubReadyBytes + clamped
+        let overall = baseSubTotalBytes > 0
+            ? Double(min(overallBytes, baseSubTotalBytes)) / Double(baseSubTotalBytes) : 0
+        baseSubSpeed = speed
+        baseSubProgress[pack.lib] = libFraction
+        var info = downloadInfo[.base] ?? DownloadProgress()
+        info.fraction = overall
+        info.bytesWritten = overallBytes
+        info.totalBytes = baseSubTotalBytes
+        info.bytesPerSecond = speed
+        downloadInfo[.base] = info
+        setState(.downloading(progress: overall), for: .base)
+    }
+
+    private func verifyAndInstallBaseSubPack(
+        _ pack: ResourcePackConfig.BaseSubPack, partial: URL, generation: Int
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let hash = Self.sha256Hex(of: partial)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.currentGeneration(for: .base) == generation,
+                      self.baseSubActivePack?.lib == pack.lib else { return }
+                guard hash == pack.sha256 else {
+                    DiagnosticLog.shared.logPack(
+                        "\(pack.displayName) SHA-256 不符（\(hash)），删除分片重下")
+                    try? FileManager.default.removeItem(at: partial)
+                    self.baseSubFail(
+                        pack: pack,
+                        error: NSError(domain: "ViceRadio.PackInstall", code: 3, userInfo: [
+                            NSLocalizedDescriptionKey: "分片 SHA-256 校验失败，已删除，请重试重新下载"]),
+                        keepPartial: false)
+                    return
+                }
+                DiagnosticLog.shared.logPack(
+                    "\(pack.displayName) SHA-256 校验通过（\(pack.bytes) 字节），解压并合并")
+                self.installBaseSubPack(pack, partial: partial, generation: generation)
+            }
+        }
+    }
+
+    private func installBaseSubPack(
+        _ pack: ResourcePackConfig.BaseSubPack, partial: URL, generation: Int
+    ) {
+        let extractingBase = baseSubTotalBytes > 0
+            ? Double(baseSubReadyBytes) / Double(baseSubTotalBytes) : 0
+        setState(.extracting(progress: extractingBase), for: .base)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fm = FileManager.default
+            let tmp = AppPaths.resourcePacksDirectory
+                .appendingPathComponent("base-\(pack.lib).tmp", isDirectory: true)
+            do {
+                try? fm.removeItem(at: tmp)
+                _ = try ZipExtractor.validate(zipAt: partial)
+                try ZipExtractor.extract(zipAt: partial, to: tmp, progress: nil, checkpoint: nil)
+                guard let libKind = LibraryKind(rawValue: pack.lib),
+                      let slice = AppPaths.locatePacks(in: tmp)[libKind] else {
+                    throw NSError(domain: "ViceRadio.PackInstall", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "\(pack.displayName) 解压后缺少 \(pack.lib) 库文件（fp_index.bin/subtitles.sqlite）"])
+                }
+                if let man = ResourcePackConfig.installedManifest(at: tmp, lib: pack.lib),
+                   let tracks = (man["tracks"] as? NSNumber)?.intValue, tracks != pack.tracks {
+                    throw NSError(domain: "ViceRadio.PackInstall", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "\(pack.displayName) manifest tracks=\(tracks) 与预期 \(pack.tracks) 不符"])
+                }
+                let baseDir = AppPaths.packDirectory(for: .base)
+                try fm.createDirectory(
+                    at: baseDir, withIntermediateDirectories: true,
+                    attributes: [.protectionKey: FileProtectionType.none])
+                let target = baseDir.appendingPathComponent(pack.lib, isDirectory: true)
+                let backup = baseDir.appendingPathComponent("\(pack.lib).bak", isDirectory: true)
+                try? fm.removeItem(at: backup)
+                if fm.fileExists(atPath: target.path) {
+                    try fm.moveItem(at: target, to: backup)
+                }
+                do {
+                    try fm.moveItem(at: slice.directory, to: target)
+                } catch {
+                    if fm.fileExists(atPath: backup.path) {
+                        try? fm.moveItem(at: backup, to: target)
+                    }
+                    throw error
+                }
+                try? fm.removeItem(at: backup)
+                try? fm.removeItem(at: tmp)
+                try? fm.removeItem(at: partial)
+                DispatchQueue.main.async {
+                    guard let self, self.currentGeneration(for: .base) == generation,
+                          self.baseSubActivePack?.lib == pack.lib else { return }
+                    self.baseSubReadyBytes += pack.bytes
+                    self.baseSubProgress[pack.lib] = 1.0
+                    self.baseSubActivePack = nil
+                    DiagnosticLog.shared.logPack(
+                        "\(pack.displayName) 已合并入基础包目录（\(target.path)）")
+                    self.downloadNextBaseSubPack()
+                }
+            } catch {
+                try? fm.removeItem(at: tmp)
+                DispatchQueue.main.async {
+                    guard let self, self.currentGeneration(for: .base) == generation,
+                          self.baseSubActivePack?.lib == pack.lib else { return }
+                    self.baseSubFail(pack: pack, error: error, keepPartial: true)
+                }
+            }
+        }
+    }
+
+    private func baseSubFail(
+        pack: ResourcePackConfig.BaseSubPack, error: Error, keepPartial: Bool
+    ) {
+        baseSubDownloader = nil
+        baseSubActivePack = nil
+        baseSubQueue.removeAll()
+        if !keepPartial {
+            try? FileManager.default.removeItem(at: baseSubPartialURL(lib: pack.lib))
+        }
+        downloadInfo[.base] = nil
+        let detail = error.localizedDescription
+        DiagnosticLog.shared.logPack("\(pack.displayName) 下载/安装失败：\(detail)")
+        setState(.failed(message: "\(pack.displayName)：\(detail)"), for: .base)
+    }
+
+    private func finishBaseSubPacks() {
+        baseSubDownloader = nil
+        baseSubActivePack = nil
+        downloadInfo[.base] = nil
+        let missing = AppPaths.missingBaseLibraries
+        let matches = ResourcePackConfig.installedVersionMatches(
+            at: AppPaths.packDirectory(for: .base), kind: .base)
+        if missing.isEmpty && matches {
+            baseSubProgress = Dictionary(
+                uniqueKeysWithValues: ResourcePackConfig.baseSubPacks.map { ($0.lib, 1.0) })
+            DiagnosticLog.shared.logPack("基础资源包三包（music/radio/npc）全部就绪")
+            clearResumeData(for: .base, reason: "三包安装完成")
+            setState(.ready, for: .base)
+            refreshIncrementStateFromDisk()
+        } else {
+            let names = missing.map(\.rawValue).joined(separator: "、")
+            setState(.failed(message: "三包安装后仍缺少 \(names.isEmpty ? "版本匹配的库" : names)"),
+                     for: .base)
         }
     }
 
@@ -2047,5 +2503,199 @@ extension ResourcePackManager: URLSessionDataDelegate {
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 数据流下载完成 \(size) 字节，开始校验解压")
         finalizeCompletedPartial(kind: kind, source: "下载")
+    }
+}
+
+// MARK: - 0.2.0(8) 基础包分片下载器
+
+/// 单包分片下载：直写 partial 文件，支持 Range 续传（服务器忽略 Range 返回 200 时
+/// 自动截断重写，不拼接坏文件）、进度节流回调与取消保留 partial。
+/// 校验（SHA-256）与解压合并由 ResourcePackManager 负责。
+final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
+    let pack: ResourcePackConfig.BaseSubPack
+    let partialURL: URL
+    private let onProgress: (Int64, Double) -> Void
+    private let onFinish: (Result<Int64, Error>) -> Void
+
+    private let lock = NSLock()
+    private var cancelled = false
+    private var completed = false
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var handle: FileHandle?
+    private var received: Int64 = 0
+    private var startedAt = Date()
+    private var lastPublish = Date.distantPast
+
+    init(pack: ResourcePackConfig.BaseSubPack,
+         partialURL: URL,
+         onProgress: @escaping (Int64, Double) -> Void,
+         onFinish: @escaping (Result<Int64, Error>) -> Void) {
+        self.pack = pack
+        self.partialURL = partialURL
+        self.onProgress = onProgress
+        self.onFinish = onFinish
+        super.init()
+    }
+
+    private var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func start() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: AppPaths.resourcePacksDirectory,
+                                withIntermediateDirectories: true,
+                                attributes: [.protectionKey: FileProtectionType.none])
+        if !fm.fileExists(atPath: partialURL.path) {
+            fm.createFile(atPath: partialURL.path, contents: nil,
+                          attributes: [.protectionKey: FileProtectionType.none])
+        }
+        var existing = ((try? fm.attributesOfItem(atPath: partialURL.path))?[.size]
+            as? NSNumber)?.int64Value ?? 0
+        if existing > pack.bytes {
+            try? fm.removeItem(at: partialURL)
+            fm.createFile(atPath: partialURL.path, contents: nil,
+                          attributes: [.protectionKey: FileProtectionType.none])
+            existing = 0
+        }
+        do {
+            let h = try FileHandle(forWritingTo: partialURL)
+            try h.seekToEnd()
+            handle = h
+        } catch {
+            finish(.failure(error))
+            return
+        }
+        received = existing
+        startedAt = Date()
+        lastPublish = Date.distantPast
+
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 24 * 3600
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let s = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+        session = s
+        var request = URLRequest(url: pack.url,
+                                 cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+                                 timeoutInterval: 120)
+        request.setValue("ViceRadio/0.2.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if existing > 0 {
+            request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
+        }
+        let t = s.dataTask(with: request)
+        task = t
+        onProgress(existing, 0)
+        t.resume()
+    }
+
+    /// 暂停/取消：取消任务并保留已写 partial；此路径不再回调 onFinish。
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+        task?.cancel()
+    }
+
+    private func closeHandle() {
+        try? handle?.synchronize()
+        try? handle?.close()
+        handle = nil
+    }
+
+    private func finish(_ result: Result<Int64, Error>) {
+        guard !completed else { return }
+        completed = true
+        closeHandle()
+        session?.finishTasksAndInvalidate()
+        session = nil
+        task = nil
+        onFinish(result)
+    }
+
+    // MARK: URLSessionDataDelegate
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if isCancelled {
+            completionHandler(.cancel)
+            return
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 200 {
+            // 服务器忽略 Range 从头返回：截断已写内容重写，避免 0..existing + 新包
+            // 拼接成坏文件。
+            try? handle?.truncate(atOffset: 0)
+            try? handle?.seek(toOffset: 0)
+            received = 0
+            completionHandler(.allow)
+        } else if status == 206 {
+            completionHandler(.allow)
+        } else {
+            completionHandler(.cancel)
+            finish(.failure(NSError(
+                domain: "ViceRadio.PackDownload", code: status, userInfo: [
+                    NSLocalizedDescriptionKey: "\(pack.displayName) 下载失败（HTTP \(status)）"])))
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if isCancelled { return }
+        guard let handle else { return }
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            task?.cancel()
+            finish(.failure(error))
+            return
+        }
+        received += Int64(data.count)
+        if received > pack.bytes {
+            task?.cancel()
+            finish(.failure(NSError(
+                domain: "ViceRadio.PackDownload", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "\(pack.displayName) 下载大小超出预期（\(received)/\(pack.bytes) 字节）"])))
+            return
+        }
+        let now = Date()
+        if now.timeIntervalSince(lastPublish) >= 0.25 || received >= pack.bytes {
+            lastPublish = now
+            let elapsed = max(0.001, now.timeIntervalSince(startedAt))
+            onProgress(received, Double(received) / elapsed)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        if isCancelled {
+            // 暂停/取消：关句柄保留 partial（已写字节落盘），不回调上层。
+            closeHandle()
+            self.session?.finishTasksAndInvalidate()
+            self.session = nil
+            return
+        }
+        if let error {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return }
+            finish(.failure(error))
+            return
+        }
+        if received == pack.bytes {
+            finish(.success(received))
+        } else {
+            finish(.failure(NSError(
+                domain: "ViceRadio.PackDownload", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "\(pack.displayName) 下载不完整（\(received)/\(pack.bytes) 字节）"])))
+        }
     }
 }

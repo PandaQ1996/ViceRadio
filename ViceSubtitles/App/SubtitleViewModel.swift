@@ -78,12 +78,19 @@ final class SubtitleViewModel: ObservableObject {
     let diagnosticLog = DiagnosticLog.shared
 
     /// 切换引擎需在停止状态下进行（识别中切换会被忽略并提示）。
-    @Published var engineKind: EngineKind = .mock {
+    /// 0.2.0(8)：引擎选择持久化；Xbox 串流路径会自动切到 C++ 指纹引擎，
+    /// 修复冷启动「一键连接 Xbox 并开始识别」因默认 Mock 引擎被静默挡回、不启动引擎的问题。
+    @Published var engineKind: EngineKind = {
+        let raw = UserDefaults.standard.string(forKey: "settings.engineKind") ?? ""
+        return EngineKind(rawValue: raw) ?? .mock
+    }() {
         didSet {
             if isRecognizing {
                 engineKind = oldValue
                 statusText = "识别中不能切换引擎，请先停止。"
+                return
             }
+            UserDefaults.standard.set(engineKind.rawValue, forKey: "settings.engineKind")
         }
     }
 
@@ -132,7 +139,12 @@ final class SubtitleViewModel: ObservableObject {
             if xboxAutoStartPending {
                 xboxAutoStartPending = false
                 xboxStreamLost = false
+                if engineKind != .native {
+                    diagnosticLog.log("ENGINE", "Xbox 串流已就绪：引擎自动切换 \(engineKind.displayName) → C++ 指纹引擎")
+                    engineKind = .native
+                }
                 statusText = "Xbox 串流已就绪，正在开始识别…"
+                diagnosticLog.log("XBOX-STREAM", "串流就绪，自动开始识别（引擎=\(engineKind.displayName)）")
                 startRecognition(source: .xboxStream)
             }
         case .failed(let message):
@@ -226,14 +238,20 @@ final class SubtitleViewModel: ObservableObject {
     /// 0.2.0 P0：source = .xboxStream 时用 Xbox xHome 串流音频（XboxPCMSink）代替麦克风，
     /// 固定要求 C++ 指纹引擎且串流已就绪；停止识别时断开串流并删除主机会话（默认方案：不待机常连）。
     func startRecognition(source: RecognitionAudioSource) {
-        guard !isRecognizing, !isPreparing else { return }
+        guard !isRecognizing, !isPreparing else {
+            diagnosticLog.log("ENGINE", "开始识别被忽略：isRecognizing=\(isRecognizing) isPreparing=\(isPreparing)")
+            return
+        }
         if source == .xboxStream {
-            guard engineKind == .native else {
-                statusText = "Xbox 串流音频需使用 C++ 指纹引擎"
-                return
+            // 0.2.0(8)：串流音频只能由 C++ 指纹引擎处理。此前默认 Mock 引擎时这里直接 return，
+            // 冷启动一键连接串流后引擎一直不启动（日志 12:13:47 连上、12:14:19 手动切引擎才开始）。
+            if engineKind != .native {
+                diagnosticLog.log("ENGINE", "串流音源需要 C++ 指纹引擎：自动切换 \(engineKind.displayName) → C++ 指纹引擎")
+                engineKind = .native
             }
             guard XboxStreamController.shared.isStreaming else {
                 statusText = "Xbox 串流尚未就绪，请先在 Xbox 串流页连接主机"
+                diagnosticLog.log("ENGINE", "串流未就绪，未开始识别")
                 return
             }
         }
@@ -818,7 +836,7 @@ final class SubtitleViewModel: ObservableObject {
             lastOffsetKey = infoKey
             lastOffsetSeconds = max(isTrackChange ? 0 : lastOffsetSeconds, effectiveOffset)
         }
-        let current = match.trackN.flatMap { store?.line(trackN: $0, at: effectiveOffset) }
+        var current = match.trackN.flatMap { store?.line(trackN: $0, at: effectiveOffset) }
             ?? lines.last { $0.startSeconds <= effectiveOffset }
             ?? SampleSubtitles.line(contentID: match.contentID, at: effectiveOffset)
 
@@ -842,6 +860,15 @@ final class SubtitleViewModel: ObservableObject {
             let all = store.cues(trackN: trackN)
             let hasLyric = all.contains { SubtitleStore.isLyricCue($0) }
             currentTrackInstrumental = !hasLyric
+            // 0.2.0(8)：整轨无歌词（纯音乐/交响乐）时，占位 cue「纯音乐，请欣赏」不再
+            // 当作字幕行显示：清空当前行交给等待页显示「电台 + 曲名 + 纯音乐」。
+            if !hasLyric {
+                current = nil
+                currentLine = nil
+                previousLine = nil
+                nextLine = nil
+                isSubtitleGap = false
+            }
             if current == nil, hasLyric {
                 let next = all.first { $0.startSeconds > effectiveOffset && SubtitleStore.isLyricCue($0) }
                 secondsToNextLyric = next.map { max(0, $0.startSeconds - effectiveOffset) }

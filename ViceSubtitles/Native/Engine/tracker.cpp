@@ -79,11 +79,31 @@ const Timeline& BroadcastTracker::update(const EvidenceResult& ev, double now, b
     }
     silent_streak_ = 0;
 
+    MatchResult m = ev.discovery;
+
+    // 0.2.0(8)：锁定超时主动释放 / 旧锁长期无续证时提前让位。
+    // 原实现只在静音分支清 anchor；LOCKED 超过 expires 或连续 3s 没有任何续证
+    // （follow.valid 未刷新）时 anchor 仍被保留，has_expected() 在 track_memory
+    // (12s) 内把新轨发现当作「切台」，卡在强证据门槛上（器乐/交响乐票数偏低时
+    // 尤其明显），日志表现为旧轨一直 LOCKED 或 SWITCHING 不落地。
+    const bool lock_expired = old.state == TrackerState::LOCKED &&
+        old.expires > 0.0 && now >= old.expires;
+    const bool stale_lock_new_track = old.state == TrackerState::LOCKED && m.valid &&
+        (m.lib_index != old.lib_index || m.track_n != old.track_n) &&
+        (now - old.stamp) >= 3.0;
+    if (lock_expired || stale_lock_new_track) {
+        has_anchor_ = false;
+        anchor_ = {};
+        has_candidate_ = false;
+        hits_ = 0;
+        line_ = {};
+        line_.state = TrackerState::SEARCHING;
+    }
+
     uint32_t exp_lib = 0, exp_track = 0;
     double projected = 0.0;
     const bool expected = has_expected(now, exp_lib, exp_track, projected);
 
-    MatchResult m = ev.discovery;
     if (m.valid && has_anchor_ && now > anchor_.source_end - 0.1 &&
         m.lib_index == anchor_.lib_index && m.track_n == anchor_.track_n &&
         ((now - anchor_.source_end) < 2.5 ||

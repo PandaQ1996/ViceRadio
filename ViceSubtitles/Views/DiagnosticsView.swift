@@ -12,11 +12,6 @@ struct DiagnosticsView: View {
     @State private var showShare = false
     @State private var showClearConfirm = false
     @State private var showFeedback = false
-    @State private var symptom = ""
-    @State private var showMailComposer = false
-    @State private var mailBody = ""
-    @State private var pendingMail = false
-    @State private var showNoMailAlert = false
 
     init(log: DiagnosticLog) {
         _log = ObservedObject(wrappedValue: log)
@@ -40,24 +35,10 @@ struct DiagnosticsView: View {
                 ActivityView(items: [exportURL])
             }
         }
-        .sheet(isPresented: $showFeedback, onDismiss: {
-            if pendingMail { pendingMail = false; showMailComposer = true }
-        }) { feedbackSheet }
-        .sheet(isPresented: $showMailComposer) {
-            MailComposerView(
-                recipient: "pandaq@muse.ai",
-                subject: "Vice Video 问题反馈",
-                body: mailBody,
-                attachmentURL: log.exportFileURL())
-        }
-        .alert("未设置邮件账户", isPresented: $showNoMailAlert) {
-            Button("改用导出分享") {
-                exportURL = log.exportFileURL()
-                showShare = exportURL != nil
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("本机没有可用的邮件账户，无法直接发送。可导出日志后用其他方式发给 Rio（pandaq@muse.ai）。")
+        // 0.2.0(8)：表单与系统邮件在同一个 sheet 内原位切换（见 FeedbackFlowView），
+        // 不再用两个 .sheet 接力，正文不会丢。
+        .sheet(isPresented: $showFeedback) {
+            FeedbackFlowView(log: log)
         }
         .confirmationDialog("清空诊断日志？", isPresented: $showClearConfirm) {
             Button("清空并开始新会话", role: .destructive) { log.clear() }
@@ -308,9 +289,39 @@ struct DiagnosticsView: View {
     }
 }
 
-extension DiagnosticsView {
-    /// 反馈表单：填症状 -> 邮件发 pandaq@muse.ai（附设备/系统/日志）。
-    private var feedbackSheet: some View {
+/// 0.2.0(8)：反馈流程（表单 → 系统邮件）收在同一个 sheet 里原位切换。
+/// 0.2.0(7) 用两个 .sheet 接力（关表单在 onDismiss 里再开邮件），iPadOS 16 上
+/// 第二次呈现拿不到已生成的正文，邮件正文为空；改为同一 hosting 内换内容后正文稳定带入。
+struct FeedbackFlowView: View {
+    @ObservedObject var log: DiagnosticLog
+    @Environment(\.dismiss) private var dismiss
+    @State private var symptom = ""
+    /// 非 nil 时显示系统邮件撰写页；正文随状态就值传入 setMessageBody，不存在时序空档。
+    @State private var mailBody: String?
+    @State private var showNoMailAlert = false
+
+    var body: some View {
+        Group {
+            if let body = mailBody {
+                MailComposerView(
+                    recipients: ["deanpan@muse.ai", "pandaq@muse.ai"],
+                    subject: "Vice Video 问题反馈",
+                    body: body,
+                    attachmentURL: log.exportFileURL(),
+                    onFinish: { dismiss() })
+            } else {
+                feedbackForm
+            }
+        }
+        .alert("未设置邮件账户", isPresented: $showNoMailAlert) {
+            Button("知道了", role: .cancel) { dismiss() }
+        } message: {
+            Text("本机没有可用的邮件账户，无法直接发送。请先关闭本页，用「导出诊断日志」把日志发给 Rio（deanpan@muse.ai / pandaq@muse.ai）。")
+        }
+    }
+
+    /// 反馈表单：填症状 -> 邮件发 deanpan@muse.ai、pandaq@muse.ai（附设备/系统/日志）。
+    private var feedbackForm: some View {
         NavigationStack {
             Form {
                 Section("问题症状") {
@@ -324,25 +335,24 @@ extension DiagnosticsView {
                     LabeledContent("设备信息", value: DiagnosticLog.deviceDescription)
                         .font(.footnote)
                     LabeledContent("诊断日志", value: "\(log.totalLineCount) 行")
-                    LabeledContent("收件人", value: "pandaq@muse.ai")
+                    LabeledContent("收件人", value: "deanpan@muse.ai、pandaq@muse.ai")
                 }
             }
             .navigationTitle("发送给 Rio")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showFeedback = false }
+                    Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("写邮件") {
-                        // 先快照症状再关表单：同一视图双 sheet 同帧切换会丢正文。
-                        mailBody = log.feedbackMailBody(symptom: symptom)
+                        let body = log.feedbackMailBody(symptom: symptom)
                         if MFMailComposeViewController.canSendMail() {
-                            pendingMail = true
+                            // 同一 sheet 内切到系统邮件：正文直接随本次状态赋值传入。
+                            mailBody = body
                         } else {
                             showNoMailAlert = true
                         }
-                        showFeedback = false
                     }
                 }
             }
@@ -351,16 +361,19 @@ extension DiagnosticsView {
 }
 
 /// 系统邮件撰写（iPadOS 16.6 可用），附件为诊断日志快照。
+/// 0.2.0(8)：收件人支持多地址；结束回调用于关闭外层 sheet。
 struct MailComposerView: UIViewControllerRepresentable {
-    let recipient: String
+    let recipients: [String]
     let subject: String
     let body: String
     let attachmentURL: URL?
+    var onFinish: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> MFMailComposeViewController {
         let composer = MFMailComposeViewController()
         composer.mailComposeDelegate = context.coordinator
-        composer.setToRecipients([recipient])
+        context.coordinator.onFinish = onFinish
+        composer.setToRecipients(recipients)
         composer.setSubject(subject)
         composer.setMessageBody(body, isHTML: false)
         if let attachmentURL,
@@ -378,12 +391,15 @@ struct MailComposerView: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, MFMailComposeViewControllerDelegate {
+        var onFinish: (() -> Void)?
+
         func mailComposeController(
             _ controller: MFMailComposeViewController,
             didFinishWith result: MFMailComposeResult,
             error: Error?
         ) {
             controller.dismiss(animated: true)
+            onFinish?()
         }
     }
 }

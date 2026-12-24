@@ -446,14 +446,27 @@ struct ContentView: View {
         }
     }
 
+    /// 0.2.0(8) 待机落日霓虹压暗渐变（深紫 → 品红 → 橙），替换待机页原蓝紫背景。
+    private static let idleSunsetColors: [Color] = [
+        Color(red: 0.14, green: 0.05, blue: 0.26),
+        Color(red: 0.34, green: 0.08, blue: 0.46),
+        Color(red: 0.62, green: 0.12, blue: 0.52),
+        Color(red: 0.88, green: 0.20, blue: 0.46),
+        Color(red: 0.95, green: 0.34, blue: 0.24),
+        Color(red: 0.99, green: 0.56, blue: 0.17)
+    ]
+
     private var immersiveBackground: some View {
-        ImmersiveBackgroundView(colors: backgroundColors, focusMode: focusMode,
-                                isLight: isLightBackground)
+        let idleSunset = showIdleArtwork
+        return ImmersiveBackgroundView(colors: idleSunset ? Self.idleSunsetColors : backgroundColors,
+                                       focusMode: focusMode,
+                                       isLight: idleSunset ? false : isLightBackground)
             .equatable()
             .ignoresSafeArea(.all)
             .animation(.easeInOut(duration: 0.6), value: viewModel.stationNameEN)
             .animation(.easeInOut(duration: 0.4), value: focusMode)
             .animation(.easeInOut(duration: 0.4), value: settings.backgroundMode)
+            .animation(.easeInOut(duration: 0.45), value: idleSunset)
     }
 
     // MARK: - 布局
@@ -501,38 +514,22 @@ struct ContentView: View {
         let compact = size.width < 560
         return VStack {
             HStack(alignment: .center, spacing: compact ? 8 : 12) {
-                // 左品牌半透明胶囊（15）：tracking 0.5、高度 44；
-                // 小窗只留波形图标（居中布局的台标/台名也隐藏）。
-                HStack(spacing: 8) {
-                    // 0.1.24：顶栏品牌改回「APP logo + Vice Radio」（应用显示名不变）。
-                    if let appLogo = UIImage(named: "app-logo") {
-                        Image(uiImage: appLogo)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 26, height: 26)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(accentOnBackground.opacity(0.55), lineWidth: 1))
-                    } else {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundColor(accentOnBackground)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(accentOnBackground.opacity(
-                                isLightBackground ? 0.16 : 0.22)))
-                            .overlay(Circle().strokeBorder(
-                                accentOnBackground.opacity(0.55), lineWidth: 1))
-                    }
-                    // 0.1.25：居中布局且已识别电台时，胶囊里改放「宽版台标 + 台名」，
-                    // 省略「Vice Radio」文字（品牌由左侧 App 图标保留），胶囊不再被拉长。
+                // 0.2.0(8)：左上品牌去胶囊底，改 ViceFrequency 式声波小图标 + 白色粗体「Vice Radio」
+                // （中间留空格；无胶囊底、无 FM 数字、无刻度）。小窗只留波形图标。
+                HStack(spacing: 7) {
+                    brandWaveformMark(compact: compact)
+                    // 0.1.25：居中布局且已识别电台时，改放「宽版台标 + 台名」，
+                    // 省略「Vice Radio」文字（品牌由左侧声波图标保留）。
                     let showsStationInCapsule: Bool = {
                         guard centeredLayout, !compact else { return false }
                         return displayStationZH != nil || displayStationEN != nil
                     }()
                     if !compact, !showsStationInCapsule {
                         Text("Vice Radio")
-                            .font(.subheadline.weight(.bold))
-                            .tracking(0.5)
+                            .font(.system(size: 17, weight: .heavy))
+                            .tracking(0.2)
+                            .foregroundColor(isLightBackground ? foreground : .white)
+                            .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
                             .lineLimit(1)
                             .fixedSize()
                     }
@@ -541,16 +538,15 @@ struct ContentView: View {
                         Text(displayStationZH ?? displayStationEN ?? "")
                             .font(.caption.weight(.semibold))
                             .tracking(0.3)
+                            .foregroundColor(isLightBackground ? foreground : .white)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             // 上限收紧到 108pt（0.1.25）：长台名截断，不再把胶囊撑长。
                             .frame(maxWidth: 108, alignment: .leading)
                     }
                 }
-                .foregroundColor(foreground)
-                .padding(.horizontal, compact ? 10 : 12)
+                .padding(.horizontal, compact ? 2 : 2)
                 .frame(height: 44)
-                .background(chromeCapsule())
                 // 0.1.24：默认模式左上品牌常显（自动沉浸只藏右上状态/按钮），
                 // 专注模式仍随 chrome 一起淡出。
                 .opacity(focusMode ? (chromeVisible ? 1 : 0) : 1)
@@ -641,6 +637,22 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.4), value: chromeVisible)
     }
 
+    /// 0.2.0(8) 顶栏品牌声波小图标（ViceFrequency 式）：五根高低错落的白色圆角竖条，
+    /// 无底座圆形、无外圈，紧跟白色粗体「Vice Radio」。
+    private func brandWaveformMark(compact: Bool) -> some View {
+        let bars: [CGFloat] = [7, 14, 10, 17, 8]
+        return HStack(alignment: .center, spacing: compact ? 2 : 2.4) {
+            ForEach(Array(bars.enumerated()), id: \.offset) { item in
+                Capsule()
+                    .fill(isLightBackground ? foreground : Color.white)
+                    .frame(width: compact ? 2.2 : 2.5, height: item.element)
+            }
+        }
+        .frame(height: compact ? 18 : 20)
+        .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
+        .accessibilityHidden(true)
+    }
+
     /// 0.1.25 顶栏胶囊台标：宽字标（如 SYMPHONY FM 3.2:1）按宽度展开到 30pt 高，
     /// 不再被方形 34pt 框压成一条细线；方形/整幅台标仍走原 StationBadge 样式。
     @ViewBuilder
@@ -686,11 +698,16 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 底部菜单占位高度（0.2.0(7)）：与菜单 frame 计算保持一致，另加底部间距与 12pt 呼吸。
+    /// 底部菜单占位高度（0.2.0(8)）：横屏只按菜单卡片实际高度（约 207pt）占位，
+    /// 让 R★ / CTA 视觉上落在顶栏与菜单卡片之间的正中；0.2.0(7) 按 262pt 整框占位，
+    /// 整块内容比可见区域中心高约 80pt（验收：待机页 R★ 与 CTA 偏高）。窄窗保持原占位。
     private func menuReservedHeight(_ size: CGSize) -> CGFloat {
-        let menuHeight = min(size.height * 0.58, size.width < 760 ? 424 : 262)
         let bottomInset: CGFloat = windowClass(for: size) == .compact ? 12 : 20
-        return min(menuHeight + bottomInset + 12, size.height * 0.52)
+        if size.width < 760 {
+            let menuHeight = min(size.height * 0.58, 424)
+            return min(menuHeight + bottomInset + 12, size.height * 0.52)
+        }
+        return min(188, size.height * 0.34)
     }
 
     /// 左列：R★ 霓虹黑卡标志（idle-rockstar-logo）+ 品牌副标。
@@ -1329,6 +1346,7 @@ struct ContentView: View {
             isGap: viewModel.isSubtitleGap,
             preludeTitle: preludeSongTitle,
             preludeArtist: preludeSongArtist,
+            preludeStation: viewModel.stationName,
             instrumentalTrack: viewModel.currentTrackInstrumental,
             preludeCountdown: viewModel.secondsToNextLyric.map { Int($0.rounded(.up)) })
         .equatable()
@@ -1806,6 +1824,8 @@ private struct SubtitlePanelView: View, Equatable {
     /// 前奏等待页歌曲信息（0.1.23）：歌名 + 艺人（曲名「歌名 — 艺人」拆分）。
     let preludeTitle: String?
     let preludeArtist: String?
+    /// 0.2.0(8) 无歌词器乐：同时显示电台名（「电台 + 曲名」）。
+    let preludeStation: String?
     /// 0.1.25 聆听态标记：当前歌曲整轨无歌词（纯音乐/无词人声）。
     let instrumentalTrack: Bool
     /// 0.1.25 前奏倒计时：距首句歌词开始剩余秒数（向上取整；无则 nil）。
@@ -1836,6 +1856,7 @@ private struct SubtitlePanelView: View, Equatable {
             && lhs.isGap == rhs.isGap
             && lhs.preludeTitle == rhs.preludeTitle
             && lhs.preludeArtist == rhs.preludeArtist
+            && lhs.preludeStation == rhs.preludeStation
             && lhs.instrumentalTrack == rhs.instrumentalTrack
             && lhs.preludeCountdown == rhs.preludeCountdown
     }
@@ -2126,6 +2147,15 @@ private struct SubtitlePanelView: View, Equatable {
             }
             if showTitle, let title = preludeTitle {
                 VStack(alignment: alignment, spacing: 8) {
+                    if instrumentalTrack, let station = preludeStation, !station.isEmpty {
+                        Text(station)
+                            .font(.system(size: fontSize * 0.50, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundColor(foreground.opacity(0.86))
+                            .multilineTextAlignment(centered ? .center : .leading)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
                     Text(title)
                         .font(.system(size: fontSize * 0.95, weight: .bold))
                         .foregroundColor(foreground)
@@ -2147,7 +2177,7 @@ private struct SubtitlePanelView: View, Equatable {
                     .font(.system(size: fontSize * (showTitle ? 0.66 : 0.82), weight: .bold))
                     .foregroundColor(foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
-                Text("已识别到歌曲，本曲没有可显示的歌词，请欣赏")
+                Text(showTitle ? "本曲无歌词，正在播放纯音乐" : "已识别到歌曲，本曲没有可显示的歌词，请欣赏")
                     .font(.subheadline)
                     .foregroundColor(foreground.opacity(0.70))
                     .multilineTextAlignment(centered ? .center : .leading)

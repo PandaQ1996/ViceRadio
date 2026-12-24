@@ -29,8 +29,9 @@ struct ResourcePackView: View {
         Form {
             Section {
                 packRow(kind: .base)
+                baseSubPackRows
                 infoCard(ResourcePackKind.base.detailText
-                         + "已有 base_packs.zip 文件时，可点「从文件导入」直接导入。")
+                         + "0.2.0(8) 起拆成音乐/电台/NPC 三包下载（单包 32–67 MB，逐包 SHA-256 校验、解压后合并）；已安装且版本一致的库自动跳过不重下。已有旧版 base_packs.zip 文件时，仍可点「从文件导入」直接导入。")
                 warningGroup(
                     "选中文件后系统会先复制约 150MB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。")
             } header: {
@@ -370,6 +371,40 @@ struct ResourcePackView: View {
         case .downloading, .importing: return true
         default: return false
         }
+    }
+
+    /// 0.2.0(8) 基础包三包明细：每包安装/下载状态与进度（已装库不重下）。
+    @ViewBuilder
+    private var baseSubPackRows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(ResourcePackConfig.baseSubPacks, id: \.lib) { pack in
+                let installed = resourcePackManager.isBaseSubPackInstalled(pack)
+                let progress = resourcePackManager.baseSubPackProgress(for: pack.lib)
+                HStack(spacing: 8) {
+                    Image(systemName: installed ? "checkmark.circle.fill"
+                                                : (progress != nil ? "arrow.down.circle.fill"
+                                                                   : "circle.dotted"))
+                        .foregroundColor(installed ? .green : accentOnBackground)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(pack.displayName) \(pack.version)")
+                            .font(.footnote.weight(.semibold))
+                        Text(installed
+                             ? "已安装 \(Self.formatBytes(pack.bytes))"
+                             : (progress.map { "已下载 \(Int(($0 * 100).rounded()))% · \(Self.formatBytes(pack.bytes))" }
+                                ?? "待下载 \(Self.formatBytes(pack.bytes))"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    if !installed, let progress {
+                        ProgressView(value: min(max(progress, 0), 1), total: 1)
+                            .frame(width: 70)
+                            .tint(accentOnBackground)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
