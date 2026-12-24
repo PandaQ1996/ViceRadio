@@ -87,9 +87,16 @@ bool FpIndex::open(const std::string& path, std::string& out_error) {
         return false;
     }
     num_hashes_ = 1u << header_.hash_bits;
-    const uint64_t expected_size = header_.postings_offset + header_.total_postings * sizeof(uint32_t);
-    if (header_.postings_offset < sizeof(IndexHeader) + (num_hashes_ + 1) * sizeof(uint32_t) ||
-        expected_size != mapped_size_) {
+    // 0.2.2：uint64 溢出安全校验，损坏头（超大 total_postings/postings_offset）不会回绕绕过。
+    const uint64_t table_end = static_cast<uint64_t>(sizeof(IndexHeader))
+        + (static_cast<uint64_t>(num_hashes_) + 1u) * sizeof(uint32_t);
+    const uint64_t postings_bytes = static_cast<uint64_t>(header_.total_postings) * sizeof(uint32_t);
+    if (table_end > mapped_size_
+        || header_.postings_offset < table_end
+        || header_.postings_offset > mapped_size_
+        || postings_bytes > mapped_size_ - header_.postings_offset
+        || header_.postings_offset + postings_bytes != mapped_size_
+        || header_.max_postings > header_.total_postings) {
         close();
         out_error = "Corrupt fp_index.bin size";
         return false;

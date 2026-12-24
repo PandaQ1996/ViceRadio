@@ -18,6 +18,9 @@ enum XboxTokenStore {
         if !fm.fileExists(atPath: dir.path) {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
+        // 0.2.2（P2）：令牌目录排除出 iCloud/iTunes 备份，避免明文 token 进备份。
+        try? (dir as NSURL).setResourceValue(
+            true, forKey: .isExcludedFromBackupKey)
         return dir.appendingPathComponent("msa-token.json")
     }
 

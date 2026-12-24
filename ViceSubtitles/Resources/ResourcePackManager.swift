@@ -136,7 +136,7 @@ enum ResourcePackKind: String, CaseIterable {
         case .base:
             return "电台 / 歌曲 / NPC 指纹库与双语字幕库，识别功能必需。三包分别下载（约 143 MiB 合计），解压约 207 MB；已安装的库不重下。"
         case .police:
-            return "警察对讲指纹与字幕，下载约 1.83 GiB，解压约 2.22 GB，请预留约 4.5 GB 空间并用 Wi-Fi 下载。"
+            return "警察对讲指纹与字幕，上游原始版约 1.87 GiB / App 打包版约 1.83 GiB，解压约 2.22 GB，请预留约 4.6 GB 空间并用 Wi-Fi 下载。"
         }
     }
 }
@@ -157,6 +157,20 @@ enum ResourcePackKind: String, CaseIterable {
 /// 发布页 https://github.com/PandaQ1996/ViceRadio/releases/tag/packs-v1.2.0-tpl
 enum ResourcePackConfig {
     static let isConfigured = true
+    /// 0.2.2（P3）：GitHub / Gitee 同仓库同 Release 同路径，互为备用源。
+    static func mirrorURL(for url: URL) -> URL? {
+        let github = "https://github.com/PandaQ1996/ViceRadio/releases/download/"
+        let gitee = "https://gitee.com/PandaQ1996/ViceRadio/releases/download/"
+        let s = url.absoluteString
+        if s.hasPrefix(github) {
+            return URL(string: gitee + String(s.dropFirst(github.count)))
+        }
+        if s.hasPrefix(gitee) {
+            return URL(string: github + String(s.dropFirst(gitee.count)))
+        }
+        return nil
+    }
+
     static let basePackURL = URL(
         string: "https://github.com/PandaQ1996/ViceRadio/releases/download/packs-v1.2.0/base_packs.zip"
     )!
@@ -489,7 +503,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
         config.timeoutIntervalForRequest = 120
         config.timeoutIntervalForResource = 24 * 3600
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        // 0.2.2（P2）：delegate 回主队列串行执行，下载状态字典只在主线程读写，
+        // 消除与 UI 线程并发读写 Swift Dictionary 的偶现崩溃。
+        return URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }()
 
     /// 618 换新链续传上限（手动点下载/重试时清零计数）。
@@ -746,10 +762,31 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 try? fileManager.removeItem(at: tempSlice)
                 DiagnosticLog.shared.logPack("已清理启动残留分片解压目录 base-\(pack.lib).tmp")
             }
+            let target = AppPaths.packDirectory(for: .base)
+                .appendingPathComponent(pack.lib, isDirectory: true)
             let backup = AppPaths.packDirectory(for: .base)
                 .appendingPathComponent("\(pack.lib).bak", isDirectory: true)
             if fileManager.fileExists(atPath: backup.path) {
+                if fileManager.fileExists(atPath: target.path) {
+                    try? fileManager.removeItem(at: backup)
+                } else {
+                    // 0.2.2（P1）：上次合并移走旧库后崩溃，备份仍在、目标缺失 → 恢复旧库。
+                    try? fileManager.moveItem(at: backup, to: target)
+                    DiagnosticLog.shared.logPack("已从 base-\(pack.lib).bak 恢复旧库")
+                }
+            }
+        }
+        // 0.2.2（P1）：主包替换备份 <kind>.bak 同样处理：目标在删备份，目标缺则恢复。
+        for kind in ResourcePackKind.allCases {
+            let backup = AppPaths.resourcePacksDirectory
+                .appendingPathComponent("\(kind.directoryName).bak", isDirectory: true)
+            guard fileManager.fileExists(atPath: backup.path) else { continue }
+            let target = AppPaths.packDirectory(for: kind)
+            if fileManager.fileExists(atPath: target.path) {
                 try? fileManager.removeItem(at: backup)
+            } else {
+                try? fileManager.moveItem(at: backup, to: target)
+                DiagnosticLog.shared.logPack("\(kind.displayName) 已从替换备份恢复旧包")
             }
         }
         // 选择器 asCopy 临时副本：tmp 内全部 zip、Documents/Inbox 内
@@ -1162,7 +1199,10 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 空间预检：staging zip + 解压后文件同时在盘（同下载口径）；
         // 可移动时源副本就是 staging，不再额外占一份。
         let extractedEstimate: Int64 = kind == .police ? 2_216_743_569 : 210_000_000
-        let requiredBytes = (canMove ? 0 : expected) + extractedEstimate + 100_000_000
+        // 0.2.2（P1）：非 move 复制路径按源文件实际大小（上游原始警用包 2,011,477,971 B）
+        // 估算峰值空间，不再按自打包 expected 少算约 44 MB。
+        let copyBytes = max(sourceSize, expected)
+        let requiredBytes = (canMove ? 0 : copyBytes) + extractedEstimate + 100_000_000
         if let available = try? AppPaths.documentsDirectory.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]
         ).volumeAvailableCapacityForImportantUsage, available < requiredBytes {
@@ -1242,12 +1282,16 @@ final class ResourcePackManager: NSObject, ObservableObject {
             let now = Date()
             if now.timeIntervalSince(lastPublish) >= 0.25 {
                 lastPublish = now
-                let fraction = expected > 0
-                    ? Double(copied) / Double(expected) : 0
+                guard currentGeneration(for: kind) == generation else {
+                    throw NSError(domain: "ViceRadio", code: 14, userInfo: [
+                        NSLocalizedDescriptionKey: "导入已取消。"])
+                }
+                let totalForCopy = max(sourceSize, 1)
+                let fraction = min(1.0, Double(copied) / Double(totalForCopy))
                 let elapsed = now.timeIntervalSince(startTime)
                 let info = DownloadProgress(
                     fraction: fraction, bytesWritten: copied,
-                    totalBytes: expected,
+                    totalBytes: sourceSize,
                     bytesPerSecond: elapsed > 0
                         ? Double(copied) / elapsed : 0)
                 setState(.importing(progress: fraction), for: kind)
@@ -1258,11 +1302,19 @@ final class ResourcePackManager: NSObject, ObservableObject {
         }
         try writer.synchronize()
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 导入复制 \(copied)/\(expected) 字节")
-        guard copied == expected else {
+            "\(kind.displayName) 导入复制 \(copied)/\(sourceSize) 字节"
+            + "（自打包预期 \(expected)）")
+        // 0.2.2（P1）：按源文件字节数与可接受包尺寸双口径校验，上游原始警用包
+        // 2,011,477,971 B 非 move 复制不再被自打包 1,967,568,815 拦下。
+        guard copied == sourceSize,
+              ResourcePackConfig.isAcceptedPackSize(copied, for: kind) else {
             throw NSError(domain: "ViceRadio", code: 15, userInfo: [
                 NSLocalizedDescriptionKey:
-                    "复制不完整（\(copied)/\(expected) 字节），请重新导入。"])
+                    "复制不完整（\(copied)/\(sourceSize) 字节），请重新导入。"])
+        }
+        guard currentGeneration(for: kind) == generation else {
+            throw NSError(domain: "ViceRadio", code: 14, userInfo: [
+                NSLocalizedDescriptionKey: "导入已取消。"])
         }
         setState(.importing(progress: 1), for: kind)
     }
@@ -1713,6 +1765,16 @@ final class ResourcePackManager: NSObject, ObservableObject {
                         NSLocalizedDescriptionKey:
                             "警用包解压后缺失 police 库或 dct 模板文件，包内容可能与预期不符。"])
                 }
+                // 0.2.2（P2）：带 manifest 时按上游轨数基线校一次，防止导入残缺/旧版警用包。
+                if let man = ResourcePackConfig.installedManifest(at: tempDestination, lib: "police"),
+                   let tracks = (man["tracks"] as? NSNumber)?.intValue {
+                    guard tracks >= ResourcePackConfig.upstreamPoliceMinTracks else {
+                        throw NSError(domain: "ViceRadio", code: 4, userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "警用包 manifest tracks=\(tracks) 低于上游基线 "
+                                + "\(ResourcePackConfig.upstreamPoliceMinTracks)，包版本过旧或不完整。"])
+                    }
+                }
             }
             if kind == .base {
                 let located = AppPaths.locatePacks(in: tempDestination)
@@ -1725,9 +1787,24 @@ final class ResourcePackManager: NSObject, ObservableObject {
                             "资源包解压后缺失 \(names) 库文件（fp_index.bin/subtitles.sqlite），包内容可能与预期不符。"])
                 }
             }
-            // 校验全过：替换正式目录，删下载文件与旧断点信息。
-            try? fileManager.removeItem(at: destination)
-            try fileManager.moveItem(at: tempDestination, to: destination)
+            // 校验全过：备份旧目录 → 移入新目录 → 成功再删备份。
+            // 0.2.2（P1）：move 失败/中途被杀时旧包可从 .bak 恢复，不再先删后移丢包。
+            let backup = AppPaths.resourcePacksDirectory
+                .appendingPathComponent("\(kind.directoryName).bak", isDirectory: true)
+            try? fileManager.removeItem(at: backup)
+            let hadOld = fileManager.fileExists(atPath: destination.path)
+            if hadOld {
+                try fileManager.moveItem(at: destination, to: backup)
+            }
+            do {
+                try fileManager.moveItem(at: tempDestination, to: destination)
+            } catch {
+                if hadOld, fileManager.fileExists(atPath: backup.path) {
+                    try? fileManager.moveItem(at: backup, to: destination)
+                }
+                throw error
+            }
+            try? fileManager.removeItem(at: backup)
             try? fileManager.removeItem(at: stagingURL)
             clearResumeData(for: kind, reason: "解压完成")
             DiagnosticLog.shared.logPack("\(kind.displayName) 解压校验完成，已就绪（\(source)）")
@@ -2555,6 +2632,10 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     private var received: Int64 = 0
     /// 0.2.1：服务器忽略 Range 返回 200 时，丢弃流开头已有的字节，保留 partial 续传。
     private var skipBytes: Int64 = 0
+    /// 0.2.2（P3）：主源失败时切到镜像源重试一次（GitHub ↔ Gitee）。
+    private var fallbackURL: URL?
+    private var triedFallback = false
+    private var switchingSource = false
     private var startedAt = Date()
     private var lastPublish = Date.distantPast
 
@@ -2566,6 +2647,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         self.partialURL = partialURL
         self.onProgress = onProgress
         self.onFinish = onFinish
+        self.fallbackURL = ResourcePackConfig.mirrorURL(for: pack.url)
         super.init()
     }
 
@@ -2614,17 +2696,21 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         queue.maxConcurrentOperationCount = 1
         let s = URLSession(configuration: config, delegate: self, delegateQueue: queue)
         session = s
-        var request = URLRequest(url: pack.url,
+        beginRequest(url: pack.url, on: s)
+        onProgress(existing, 0)
+    }
+
+    private func beginRequest(url: URL, on session: URLSession) {
+        var request = URLRequest(url: url,
                                  cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: 120)
-        request.setValue("ViceRadio/0.2.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.2.2", forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        if existing > 0 {
-            request.setValue("bytes=\(existing)-", forHTTPHeaderField: "Range")
+        if received > 0 {
+            request.setValue("bytes=\(received)-", forHTTPHeaderField: "Range")
         }
-        let t = s.dataTask(with: request)
+        let t = session.dataTask(with: request)
         task = t
-        onProgress(existing, 0)
         t.resume()
     }
 
@@ -2661,8 +2747,19 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             completionHandler(.cancel)
             return
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
         if status == 200 {
+            // 0.2.2（P2）：先校服务器文件总长与配置一致，再决定是否丢前缀续写。
+            let total = http?.expectedContentLength ?? -1
+            if total > 0, total != pack.bytes {
+                completionHandler(.cancel)
+                finish(.failure(NSError(
+                    domain: "ViceRadio.PackDownload", code: 200, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "\(pack.displayName) 服务器文件大小 \(total) 与预期 \(pack.bytes) 不一致，已中止"])))
+                return
+            }
             if received > 0 {
                 // 0.2.1：服务器忽略 Range 从头返回（Gitee 常见）：不截断已有分片，
                 // 丢弃流开头已有的字节后接着写，切后台中断重试不再从头下载。
@@ -2675,10 +2772,39 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             }
             completionHandler(.allow)
         } else if status == 206 {
+            // 0.2.2（P2）：校验 Content-Range 起点等于本地已下字节、总长等于配置，
+            // 偏移不符立刻中止，避免写坏分片到结尾 SHA 才失败全量重下。
+            let cr = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
+            let parts = cr.replacingOccurrences(of: "bytes", with: "")
+                .trimmingCharacters(in: .whitespaces)
+                .split(separator: "/")
+            let start = parts.first
+                .flatMap { $0.split(separator: "-").first }
+                .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
+            let total = parts.count > 1
+                ? Int64(parts[1].trimmingCharacters(in: .whitespaces)) : nil
+            if start != received || (total != nil && total != pack.bytes) {
+                completionHandler(.cancel)
+                finish(.failure(NSError(
+                    domain: "ViceRadio.PackDownload", code: 206, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "\(pack.displayName) 续传响应区间不符（Content-Range=\(cr)，"
+                            + "本地已下 \(received)/\(pack.bytes)），已中止保留分片"])))
+                return
+            }
             skipBytes = 0
             completionHandler(.allow)
         } else {
             completionHandler(.cancel)
+            // 0.2.2（P3）：主源 HTTP 失败时切镜像源续传重试一次。
+            if let fb = fallbackURL, !triedFallback, let s = self.session {
+                triedFallback = true
+                switchingSource = true
+                DiagnosticLog.shared.logPack(
+                    "\(pack.displayName) 主源 HTTP \(status)，切换镜像源重试")
+                beginRequest(url: fb, on: s)
+                return
+            }
             finish(.failure(NSError(
                 domain: "ViceRadio.PackDownload", code: status, userInfo: [
                     NSLocalizedDescriptionKey: "\(pack.displayName) 下载失败（HTTP \(status)）"])))
@@ -2723,6 +2849,11 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
+        if switchingSource {
+            // 主源任务被主动取消以切换镜像源，不算失败。
+            switchingSource = false
+            return
+        }
         if isCancelled {
             // 暂停/取消：关句柄保留 partial（已写字节落盘），不回调上层。
             closeHandle()

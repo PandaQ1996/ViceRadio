@@ -119,7 +119,11 @@ RecognitionSession::WorkerPool::WorkerPool(int num_threads) {
                     while (true) {
                         const size_t idx = next_task_.fetch_add(1, std::memory_order_relaxed);
                         if (idx >= tasks->size()) break;
-                        (*tasks)[idx](i);
+                        // 0.2.2：worker 线程内任务异常不能逃逸致 std::terminate。
+                        try {
+                            (*tasks)[idx](i);
+                        } catch (...) {
+                        }
                     }
                 }
                 {
@@ -417,7 +421,10 @@ StepSnapshot RecognitionSession::step(double now_sec) {
         snap.effective_channels = mic_tel.effective_channels;
         snap.fake_stereo = mic_tel.fake_stereo_detected;
         snap.worker_threads = 1 + pool_.thread_count();
-        last_snap_ = snap;
+        {
+            std::lock_guard<std::mutex> lk(snap_mu_);
+            last_snap_ = snap;
+        }
         return snap;
     }
 
@@ -893,19 +900,33 @@ StepSnapshot RecognitionSession::step(double now_sec) {
         snap.cand_runner_votes = cand_src.runner_votes;
         snap.cand_count = cand_src.candidate_count;
     }
-    last_snap_ = snap;
+    {
+        std::lock_guard<std::mutex> lk(snap_mu_);
+        last_snap_ = snap;
+    }
     return snap;
 }
 
 std::string RecognitionSession::drain_debug_report() {
     const MicArrayTelemetry mic_tel = mic_dsp_.telemetry();
+    // 0.2.2：与 step 线程串行拷贝快照，避免无锁读撕裂。
+    StepSnapshot snap_copy;
+    double ema_copy = 0.0;
+    int throttle_copy = 0;
+    {
+        std::lock_guard<std::mutex> lk(snap_mu_);
+        snap_copy = last_snap_;
+        ema_copy = step_ema_ms_;
+        throttle_copy = throttle_level_;
+    }
+    const StepSnapshot& last_snap_ref = snap_copy;
     std::ostringstream oss;
     oss << "=== Native Engine Diagnostics ===\n";
     oss << "Sensitivity=" << static_cast<int>(sensitivity_)
         << " Workers=" << (1 + pool_.thread_count())
-        << " Throttle=L" << throttle_level_
-        << " EMA=" << static_cast<int>(std::llround(step_ema_ms_)) << "ms"
-        << " LastStep=" << static_cast<int>(std::llround(last_snap_.match_ms)) << "ms\n";
+        << " Throttle=L" << throttle_copy
+        << " EMA=" << static_cast<int>(std::llround(ema_copy)) << "ms"
+        << " LastStep=" << static_cast<int>(std::llround(last_snap_ref.match_ms)) << "ms\n";
     oss << "MicArray: phys=" << mic_tel.physical_channels
         << " eff=" << mic_tel.effective_channels
         << " primary=Ch" << mic_tel.primary_channel
@@ -914,30 +935,30 @@ std::string RecognitionSession::drain_debug_report() {
         << " ringFill=" << static_cast<int>(mic_tel.ring_fill_ratio * 100.0) << "%\n";
     oss << "GCC-PHAT: tau=" << mic_tel.estimated_tau_samples << "smp (" << mic_tel.estimated_tau_ms
         << "ms) meanCoh=" << mic_tel.mean_coherence
-        << " voiceSNR=" << last_snap_.voice_snr_db << "dB\n";
+        << " voiceSNR=" << last_snap_ref.voice_snr_db << "dB\n";
     for (int c = 0; c < mic_tel.physical_channels && c < 4; ++c) {
         oss << "  Ch" << c << ": dBFS=" << mic_tel.channel_dbfs[c]
             << " SNR=" << mic_tel.channel_snr_db[c] << "dB\n";
     }
-    oss << "Domain: active=" << (last_snap_.active_domain == 1 ? "FG" : "BG")
-        << " state=" << last_snap_.state
-        << " lib=" << last_snap_.lib_index
-        << " trk=" << last_snap_.track_n
-        << " pos=" << last_snap_.pos_sec << "s"
-        << " view=" << last_snap_.hit_view_name
-        << " stage=" << stage_label(last_snap_.match_stage) << "\n";
-    oss << "BG Holder: state=" << last_snap_.bg_state
-        << " lib=" << last_snap_.bg_lib_index
-        << " trk=" << last_snap_.bg_track_n
-        << " pos=" << last_snap_.bg_pos_sec << "s\n";
-    if (last_snap_.ctx_active) {
-        oss << "NPC Context: topic=" << last_snap_.ctx_topic
-            << " slot=" << last_snap_.ctx_slot << "/" << last_snap_.ctx_total_slots << "\n";
+    oss << "Domain: active=" << (last_snap_ref.active_domain == 1 ? "FG" : "BG")
+        << " state=" << last_snap_ref.state
+        << " lib=" << last_snap_ref.lib_index
+        << " trk=" << last_snap_ref.track_n
+        << " pos=" << last_snap_ref.pos_sec << "s"
+        << " view=" << last_snap_ref.hit_view_name
+        << " stage=" << stage_label(last_snap_ref.match_stage) << "\n";
+    oss << "BG Holder: state=" << last_snap_ref.bg_state
+        << " lib=" << last_snap_ref.bg_lib_index
+        << " trk=" << last_snap_ref.bg_track_n
+        << " pos=" << last_snap_ref.bg_pos_sec << "s\n";
+    if (last_snap_ref.ctx_active) {
+        oss << "NPC Context: topic=" << last_snap_ref.ctx_topic
+            << " slot=" << last_snap_ref.ctx_slot << "/" << last_snap_ref.ctx_total_slots << "\n";
     }
-    if (last_snap_.cand_count > 0) {
-        oss << "Candidates: n=" << last_snap_.cand_count
-            << " top=trk" << last_snap_.cand_top_track_n << "(" << last_snap_.cand_top_votes << ")"
-            << " runner=trk" << last_snap_.cand_runner_track_n << "(" << last_snap_.cand_runner_votes << ")\n";
+    if (last_snap_ref.cand_count > 0) {
+        oss << "Candidates: n=" << last_snap_ref.cand_count
+            << " top=trk" << last_snap_ref.cand_top_track_n << "(" << last_snap_ref.cand_top_votes << ")"
+            << " runner=trk" << last_snap_ref.cand_runner_track_n << "(" << last_snap_ref.cand_runner_votes << ")\n";
     }
     oss << "---LOG_START---\n";
     {

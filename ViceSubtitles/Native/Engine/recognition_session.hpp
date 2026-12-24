@@ -197,6 +197,7 @@ private:
     std::vector<AudioView> raw_views_;
     std::vector<std::vector<float>> agc_views_;
     StepSnapshot last_snap_{};
+    mutable std::mutex snap_mu_;  // 0.2.2：保护 last_snap_ 并发读写
 
     // Thread-safe circular diagnostic log buffer
     std::mutex log_mu_;

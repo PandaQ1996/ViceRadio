@@ -102,6 +102,41 @@ bool ConversationCatalog::open(const std::string& path, std::string& out_error) 
         out_error = "Corrupt GSCNV1 size";
         return false;
     }
+    // 0.2.2：各区段偏移/长度边界校验，避免损坏 bin 越界读。
+    {
+        const uint64_t total = mapped_size_;
+        const uint64_t hdr = sizeof(CnvHeader);
+        const uint64_t offs[9] = {
+            header_.off_topics, header_.off_slots, header_.off_slot_ctxs,
+            header_.off_contexts, header_.off_ctx_clips, header_.off_clips,
+            header_.off_ac_group_clips, header_.off_placements, header_.off_strings
+        };
+        bool ok = total >= hdr;
+        for (int i = 0; i < 9 && ok; ++i) {
+            if (offs[i] < hdr || offs[i] > total) ok = false;
+            if (i > 0 && offs[i] < offs[i - 1]) ok = false;
+        }
+        auto fits = [&](uint64_t off, uint64_t count, uint64_t elem) {
+            if (count == 0 || elem == 0) return true;
+            if (count > (total / elem) + 1) return false;
+            const uint64_t bytes = count * elem;
+            return off <= total && bytes <= total - off;
+        };
+        ok = ok
+            && fits(header_.off_topics, header_.num_topics, sizeof(CnvTopic))
+            && fits(header_.off_slots, header_.num_slots, sizeof(CnvSlot))
+            && fits(header_.off_slot_ctxs, header_.num_slot_ctxs, sizeof(uint32_t))
+            && fits(header_.off_contexts, header_.num_contexts, sizeof(CnvCtxSpan))
+            && fits(header_.off_ctx_clips, header_.num_ctx_clips, sizeof(uint32_t))
+            && fits(header_.off_ac_group_clips, header_.num_ac_group_clips, sizeof(uint32_t))
+            && fits(header_.off_placements, header_.num_placements, sizeof(CnvPlacement))
+            && fits(header_.off_strings, header_.string_bytes, 1);
+        if (!ok) {
+            close();
+            out_error = "Corrupt GSCNV1 section offsets";
+            return false;
+        }
+    }
     const auto* base = static_cast<const uint8_t*>(mapped_data_);
     topics_ = reinterpret_cast<const CnvTopic*>(base + header_.off_topics);
     slots_ = reinterpret_cast<const CnvSlot*>(base + header_.off_slots);

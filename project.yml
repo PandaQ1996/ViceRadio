@@ -60,9 +60,9 @@ targets:
       properties:
         CFBundleDisplayName: Vice Radio
         CFBundleName: Vice Radio
-        # 0.2.1：版本号不带括号构建号（0.2.0(8) 验收第 6 条）；CFBundleVersion 仍保留数字供系统升级判断。
-        CFBundleShortVersionString: "0.2.1"
-        CFBundleVersion: "9"
+        # 0.2.2：按 GPL-3.0 发布（GPL 口径 B）；版本号不带括号构建号；CFBundleVersion 仍保留数字供系统升级判断。
+        CFBundleShortVersionString: "0.2.2"
+        CFBundleVersion: "10"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # P0 实验分支：Xbox 串流（xHome）需访问本地网络连接同局域网主机（仅「设置 → Xbox 串流」内使用）。

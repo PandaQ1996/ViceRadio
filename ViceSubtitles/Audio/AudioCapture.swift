@@ -102,6 +102,9 @@ final class AudioCapture: ObservableObject {
     // MARK: - 状态
 
     @Published private(set) var isRunning = false
+    /// 0.2.2（P2）：同步运行标记，engine.start() 成功后立刻置位，
+    /// stop() 以此判断，避免同 runloop 内「启动→立刻停止」被异步 isRunning 吞掉。
+    private var engineActive = false
     /// 输入电平 0...1（RMS 放大后钳制），供 UI 指示麦克风是否收到声音。
     @Published private(set) var inputLevel: Float = 0
 
@@ -147,7 +150,7 @@ final class AudioCapture: ObservableObject {
     // MARK: - 启停
 
     func start() throws {
-        guard !isRunning else { return }
+        guard !isRunning, !engineActive else { return }
         guard recordPermission == .granted else {
             throw AudioCaptureError.microphonePermissionDenied
         }
@@ -181,7 +184,8 @@ final class AudioCapture: ObservableObject {
                     + "mode=\(session.mode.rawValue) "
                     + "sampleRate=\(session.sampleRate) "
                     + "ioBuffer=\(String(format: "%.4f", session.ioBufferDuration))s "
-                    + "输入=\(inputRoute?.portType.rawValue ?? "-")/\(inputRoute?.portName ?? "-") "
+                    // 0.2.2（P3）：不记录蓝牙耳机名等设备名称，只记端口类型。
+                    + "输入=\(inputRoute?.portType.rawValue ?? "-") "
                     + "输出=\(outputRoute?.portType.rawValue ?? "-") "
                     + "其他音频=\(session.secondaryAudioShouldBeSilencedHint ? "有" : "无")")
         } catch {
@@ -226,13 +230,15 @@ final class AudioCapture: ObservableObject {
             throw AudioCaptureError.underlying("启动音频引擎失败：\(error.localizedDescription)")
         }
 
+        engineActive = true
         DispatchQueue.main.async { [weak self] in
             self?.isRunning = true
         }
     }
 
     func stop() {
-        guard isRunning else { return }
+        guard isRunning || engineActive else { return }
+        engineActive = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         converter = nil

@@ -24,12 +24,14 @@ Licensing status (as researched 2026-12-20):
   open-source license and attribution requirements, and that chiaki-ng
   is AGPL-3.0 (chiaki is not included here).
 - Veyra-LocalizationPlus itself is GPL-3.0.
-- Therefore the licensing of this engine code is not clearly granted
-  for redistribution. This copy is for PandaQ's personal, private use
-  only (sideloaded via TrollStore on his own iPad), is not published,
-  and must not be redistributed (including as a public IPA or source
-  release) without first resolving the license question — most likely
-  by treating the whole app as GPL-3.0 and publishing corresponding
-  source with attribution.
+- Licensing decision (2026-12-24, project owner PandaQ / pan): the
+  license question is resolved by releasing the WHOLE Vice Radio app
+  (this engine copy, the Objective-C++ bridge, the Swift app and all
+  accompanying resources) as a GPL-3.0 work. See the repository root
+  LICENSE file (GNU General Public License v3.0).
+- Attribution to the upstream projects above is preserved in this
+  NOTICE and in the copied source comments.
+- Corresponding source is published in this repository; prebuilt
+  unsigned IPAs are distributed from the same repository's Releases.
 
 All original comments in the copied files are preserved as-is.

@@ -112,7 +112,7 @@ struct ResourcePackView: View {
                 infoCard(ResourcePackKind.police.detailText
                          + "默认关闭，不影响电台/歌曲/NPC 识别。支持暂停与断点续传，已下部分不会丢；若下载链接过期（HTTP 618），会自动换新链接从断点续传，不会整包重下。下载时请保持 App 在前台。已有 police_pack.zip 时点「从文件导入」选择。")
                 warningGroup(
-                    "选中文件后系统会先复制约 1.83GB 文件，可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。警用包支持上游原始版与 App 重新打包版（按内容校验）；若选择文件没反应，请把 zip 先存到「文件」App 后重新点「从文件导入」。")
+                    "选中文件后系统会先复制约 1.9–2.0 GB 文件（警用包上游原始版约 2.01 GB、App 打包版约 1.97 GB，按实际所选文件大小复制并预留空间），可能等待数十秒，期间不要取消或退出，复制完成后会自动开始导入并显示进度。警用包支持上游原始版与 App 重新打包版（按内容校验）；若选择文件没反应，请把 zip 先存到「文件」App 后重新点「从文件导入」。")
             } header: {
                 Text("警用对讲库")
             }
@@ -326,7 +326,7 @@ struct ResourcePackView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(kind == .police
-                         ? "等待系统复制所选文件（约 1.83GB，可能需要数十秒），请不要取消或退出…"
+                         ? "等待系统复制所选文件（约 1.9–2.0 GB，可能需要数十秒），请不要取消或退出…"
                          : "等待系统复制所选文件（约 150MB，可能需要数十秒），请不要取消或退出…")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.orange)
@@ -609,9 +609,9 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
             release()
             return
         }
+        // 0.2.2（P3）：只记文件名，不把容器/个人目录完整路径写进诊断日志。
         DiagnosticLog.shared.logPack(
-            "\(kind.displayName) 已选择导入文件 \(url.lastPathComponent)"
-            + " 路径=\(url.path)")
+            "\(kind.displayName) 已选择导入文件 \(url.lastPathComponent)")
         onPick(url)
         release()
     }

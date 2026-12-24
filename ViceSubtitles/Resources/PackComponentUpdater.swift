@@ -343,9 +343,33 @@ final class PackComponentUpdater: ObservableObject {
         }
     }
 
+    // MARK: - 0.2.2（P3）防回滚
+
+    /// 各组件已装过的最高版本（持久化）。低于该版本的签名 manifest 视为降级重放，拒绝。
+    private static func versionFloorKey(_ id: String) -> String {
+        "packComponents.versionFloor.\(id)"
+    }
+
+    private static func versionFloor(for id: String) -> String? {
+        UserDefaults.standard.string(forKey: versionFloorKey(id))
+    }
+
+    private static func raiseVersionFloor(id: String, version: String) {
+        let current = UserDefaults.standard.string(forKey: versionFloorKey(id)) ?? ""
+        if current.isEmpty || compareVersion(version, current) > 0 {
+            UserDefaults.standard.set(version, forKey: versionFloorKey(id))
+        }
+    }
+
     private func filterApplicable(_ components: [PackComponent]) -> [PackComponent] {
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         return components.filter { comp in
+            if let floor = Self.versionFloor(for: comp.id), !floor.isEmpty,
+               Self.compareVersion(comp.version, floor) < 0 {
+                DiagnosticLog.shared.log("PACK",
+                    "组件 \(comp.id) manifest 版本 \(comp.version) 低于已装最高 \(floor)，防降级跳过")
+                return false
+            }
             guard let minVersion = comp.minAppVersion, !minVersion.isEmpty else { return true }
             // 组件要求的 min_app_version 高于当前 App 版本时跳过；当前版本 >= 要求版本才可用。
             return Self.compareVersion(appVersion, minVersion) >= 0
@@ -387,6 +411,7 @@ final class PackComponentUpdater: ObservableObject {
                 return true
             }) {
                 result[comp.id] = matched.version
+                Self.raiseVersionFloor(id: comp.id, version: matched.version)
                 DiagnosticLog.shared.log("PACK",
                     "组件 \(comp.id) 按盘上实际 manifest 识别为 \(matched.version)（tracks=\(local.tracks) cues=\(local.cues ?? -1)）")
             } else {
@@ -447,6 +472,7 @@ final class PackComponentUpdater: ObservableObject {
                     try await self.install(comp)
                     await MainActor.run {
                         self.installedVersions[comp.id] = comp.version
+                        Self.raiseVersionFloor(id: comp.id, version: comp.version)
                         self.saveInstalledVersions()
                         self.available.removeAll { $0.id == comp.id }
                         self.backupVersions = Self.loadBackupVersions()

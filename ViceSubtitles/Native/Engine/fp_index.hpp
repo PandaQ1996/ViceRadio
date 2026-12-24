@@ -111,8 +111,16 @@ public:
         uint32_t count = 0;
     };
 
+    /// 0.2.2：offsets 值必须落在 [0, total_postings] 且单调不降，损坏 bin 不越界读。
+    bool valid_bucket_range(uint32_t hash) const noexcept {
+        if (!mapped_data_ || hash >= num_hashes_ || !offsets_) return false;
+        const uint32_t a = offsets_[hash];
+        const uint32_t b = offsets_[hash + 1];
+        return a <= b && b <= header_.total_postings;
+    }
+
     Bucket bucket(uint32_t hash) const noexcept {
-        if (!mapped_data_ || hash >= num_hashes_) return {};
+        if (!valid_bucket_range(hash)) return {};
         const uint32_t a = offsets_[hash];
         const uint32_t b = offsets_[hash + 1];
         const uint32_t cnt = b - a;
@@ -122,7 +130,7 @@ public:
 
     /** Full bucket access ignoring max_postings cap (needed for sorted O(log K) hot-bucket lookup). */
     Bucket raw_bucket(uint32_t hash) const noexcept {
-        if (!mapped_data_ || hash >= num_hashes_) return {};
+        if (!valid_bucket_range(hash)) return {};
         const uint32_t a = offsets_[hash];
         const uint32_t b = offsets_[hash + 1];
         const uint32_t cnt = b - a;
@@ -131,7 +139,7 @@ public:
     }
 
     uint32_t raw_bucket_count(uint32_t hash) const noexcept {
-        if (!mapped_data_ || hash >= num_hashes_) return 0;
+        if (!valid_bucket_range(hash)) return 0;
         return offsets_[hash + 1] - offsets_[hash];
     }
 

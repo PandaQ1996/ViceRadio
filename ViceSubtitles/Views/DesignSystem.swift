@@ -423,6 +423,19 @@ extension View {
     }
 }
 
+/// 0.2.2（P2）：台标 PNG 解码缓存，避免 StationBadge 30fps 刷新时反复读盘解码。
+enum StationLogoCache {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    static func image(named name: String) -> UIImage? {
+        if let hit = cache.object(forKey: name as NSString) { return hit }
+        guard let path = Bundle.main.path(forResource: name, ofType: "png"),
+              let image = UIImage(contentsOfFile: path) else { return nil }
+        cache.setObject(image, forKey: name as NSString)
+        return image
+    }
+}
+
 /// 电台台标徽章：主题渐变圆角方块 + 缩写 + 底部声波条。
 /// 识别/锁定状态下外圈呼吸辉光（TimelineView，iPadOS 16 可用）。
 struct StationBadge: View {
@@ -437,8 +450,7 @@ struct StationBadge: View {
                 : 0.0
             ZStack {
                 if let logo = theme.logoAsset,
-                   let path = Bundle.main.path(forResource: logo, ofType: "png"),
-                   let uiImage = UIImage(contentsOfFile: path) {
+                   let uiImage = StationLogoCache.image(named: logo) {
                     if theme.isShowArtwork {
                         // 点播节目整幅方形图（0.1.14）：原径向渐隐遮罩在真机上
                         // 呈「圆形模糊」，现改为与字母徽章一致的圆角方形

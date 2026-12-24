@@ -109,6 +109,10 @@ final class XboxStreamController: ObservableObject {
     private var msaToken: MicrosoftAuth.UserToken?
     private var xhomeToken: XboxAuth.StreamToken?
     private var gamertag: String?
+    /// 0.2.2（P2）：令牌刷新单飞，并发调用共用同一个刷新 Task，
+    /// 避免 refresh token 轮换时并发刷新触发 invalid_grant 被登出。
+    private let tokenLock = NSLock()
+    private var tokenRefreshTask: Task<XboxAuth.StreamToken, Error>?
 
     private var authTask: Task<Void, Never>?
     private var authGeneration = 0
@@ -360,15 +364,48 @@ final class XboxStreamController: ObservableObject {
     }
 
     private func validStreamToken() async throws -> XboxAuth.StreamToken {
-        if let t = xhomeToken, t.isFresh { return t }
-        let (home, gt) = try await refreshTokens()
-        xhomeToken = home
-        if let gt { gamertag = gt }
-        return home
+        tokenLock.lock()
+        if let t = xhomeToken, t.isFresh {
+            tokenLock.unlock()
+            return t
+        }
+        if let inflight = tokenRefreshTask {
+            tokenLock.unlock()
+            return try await inflight.value
+        }
+        let task = Task { [weak self] () throws -> XboxAuth.StreamToken in
+            guard let self else {
+                throw XboxHTTPError(status: 500, url: "token", body: "controller released")
+            }
+            defer {
+                self.tokenLock.lock()
+                self.tokenRefreshTask = nil
+                self.tokenLock.unlock()
+            }
+            let (home, gt) = try await self.refreshTokens()
+            self.tokenLock.lock()
+            self.xhomeToken = home
+            if let gt { self.gamertag = gt }
+            self.tokenLock.unlock()
+            return home
+        }
+        tokenRefreshTask = task
+        tokenLock.unlock()
+        return try await task.value
     }
 
     private func baseURL(_ token: XboxAuth.StreamToken) -> String {
-        token.defaultRegion?.baseUri ?? Self.fallbackBaseURL
+        // 0.2.2（P3）：baseUri 带 Bearer gsToken 请求，只允许 https 且域名为
+        // xboxlive.com 或其子域，否则回落内置官方地址。
+        guard let raw = token.defaultRegion?.baseUri,
+              let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "xboxlive.com" || host.hasSuffix(".xboxlive.com") else {
+            DiagnosticLog.shared.log("XBOX-AUTH", "baseUri 域名校验未通过，回落内置地址")
+            return Self.fallbackBaseURL
+        }
+        return raw
     }
 
     private func transferToken() async throws -> String {

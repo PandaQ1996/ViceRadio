@@ -292,17 +292,6 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section("Xbox 串流（实验性 · P0 测试）") {
-                NavigationLink {
-                    XboxP0View()
-                } label: {
-                    Label("Xbox 主机串流（P0 测试包）", systemImage: "gamecontroller")
-                }
-                Text("实验特性、默认不启用、不混入 0.1.25(26) 验收：Xbox xHome 局域网串流只取音频（iPad 不出声不显示画面，电视照常出声）；只在点「连接 / 开始识别」时建连，停止识别即断开并删除主机会话。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            }
-
             Section("诊断") {
                 NavigationLink {
                     DiagnosticsView(log: viewModel.diagnosticLog)

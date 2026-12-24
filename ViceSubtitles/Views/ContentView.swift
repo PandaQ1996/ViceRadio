@@ -543,11 +543,16 @@ struct ContentView: View {
                         return displayStationZH != nil || displayStationEN != nil
                     }()
                     if !compact, !showsStationInCapsule {
+                        // 0.2.2（pan 反馈 1）：浅底电台不再用近黑 heavy 字 + 黑阴影
+                        // （浅底上黑字加黑晕会糊成「黑一坨」）；浅底改用深灰 semibold
+                        // 且不加黑阴影，深底保持白字粗体加柔和投影。
                         Text("Vice Radio")
-                            .font(.system(size: 17, weight: .heavy))
+                            .font(.system(size: 17, weight: isLightBackground ? .semibold : .heavy))
                             .tracking(0.2)
-                            .foregroundColor(isLightBackground ? foreground : .white)
-                            .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                            .foregroundColor(isLightBackground
+                                ? Color(red: 0.16, green: 0.16, blue: 0.20) : .white)
+                            .shadow(color: .black.opacity(isLightBackground ? 0.0 : 0.45),
+                                    radius: 4, y: 1)
                             .lineLimit(1)
                             .fixedSize()
                     }
@@ -556,7 +561,8 @@ struct ContentView: View {
                         Text(displayStationZH ?? displayStationEN ?? "")
                             .font(.caption.weight(.semibold))
                             .tracking(0.3)
-                            .foregroundColor(isLightBackground ? foreground : .white)
+                            .foregroundColor(isLightBackground
+                                ? Color(red: 0.16, green: 0.16, blue: 0.20) : .white)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             // 上限收紧到 108pt（0.1.25）：长台名截断，不再把胶囊撑长。
@@ -663,21 +669,27 @@ struct ContentView: View {
         let maxHeight: CGFloat = compact ? 17 : 19
         let phases: [Double] = [0.0, 1.3, 2.1, 0.7, 1.8]
         let speeds: [Double] = [5.2, 4.4, 6.0, 4.8, 5.6]
-        return TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { context in
+        // 0.2.2（pan 反馈 2）：韵律线只在收音/识别进行时跳动；未收音时停住并收成
+        // 等高短柱，不再空跳。浅底不加深色投影（避免与深色字糊成一团）。
+        let recognizing = viewModel.isRecognizing
+        let markColor: Color = isLightBackground
+            ? Color(red: 0.16, green: 0.16, blue: 0.20) : Color.white
+        return TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !recognizing)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             HStack(alignment: .bottom, spacing: spacing) {
                 ForEach(0..<5, id: \.self) { index in
-                    let wave = 0.5 + 0.5 * sin(t * speeds[index] + phases[index])
+                    let wave = recognizing
+                        ? 0.5 + 0.5 * sin(t * speeds[index] + phases[index]) : 0.0
                     let height = maxHeight * (0.30 + 0.70 * CGFloat(wave))
                     RoundedRectangle(cornerRadius: barWidth / 2, style: .continuous)
-                        .fill(isLightBackground ? foreground : Color.white)
+                        .fill(markColor)
                         .frame(width: barWidth, height: height)
                 }
             }
             .frame(height: maxHeight, alignment: .bottom)
         }
         .frame(height: maxHeight, alignment: .bottom)
-        .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
+        .shadow(color: .black.opacity(isLightBackground ? 0.0 : 0.40), radius: 3, y: 1)
         .accessibilityHidden(true)
     }
 
@@ -2129,12 +2141,12 @@ private struct SubtitlePanelView: View, Equatable {
     /// 0.1.24：浏览历史松手后 8s 无操作，自动平滑滚回当前句并恢复跟随。
     private func scheduleAutoReturn(proxy: ScrollViewProxy) {
         autoReturnWorkItem?.cancel()
-        let id = currentLine?.id
         let anchor = lyricAnchor
+        // 0.2.2（P3）：8 秒后滚动时取「当时」当前句，不再滚回松手那一刻的旧句。
         let item = DispatchWorkItem { [self] in
             guard !historyPinned else { return }
             withAnimation(.spring(response: 0.60, dampingFraction: 0.88)) {
-                if let id { proxy.scrollTo(id, anchor: anchor) }
+                if let id = currentLine?.id { proxy.scrollTo(id, anchor: anchor) }
             }
             historyPinned = true
             historyHasUnread = false
