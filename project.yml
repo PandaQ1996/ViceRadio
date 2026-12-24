@@ -1,13 +1,14 @@
-# ViceSubtitles — GTA6 电台/歌词/广告/新闻双语字幕（iPadOS 16.6 原生版）
+# ViceSubtitles — GTA6 电台/歌词/广告/新闻双语字幕（iOS / iPadOS 16.0+ 原生版）
 #
 # 生成工程：  xcodegen generate
-# 然后打开 ViceSubtitles.xcodeproj，选 iPad 目标签名后运行/归档。
+# 然后打开 ViceSubtitles.xcodeproj，选目标设备签名后运行/归档。
 #
 # 约束（勿改）：
-# - deployment target 16.0，目标设备 iPad mini 6 / iPadOS 16.6
-# - 只用 iPadOS 16.6 可用 API：禁用 @Observable、Liquid Glass、
+# - deployment target 16.0：iPhone（iOS 16+）与 iPad（iPadOS 16+）通用；
+#   原实测设备 iPad mini 6 / iPadOS 16.6，0.2.3 起适配 iPhone 各分辨率（iPhone Air / iOS 27 实机验证）
+# - 只用 iOS 16 可用 API：禁用 @Observable、Liquid Glass、
 #   ContentUnavailableView 等新 API，状态管理用 ObservableObject
-# - iPad only（TARGETED_DEVICE_FAMILY = 2）
+# - iPhone + iPad 通用（TARGETED_DEVICE_FAMILY = 1,2）
 # - 零第三方依赖：SQLite 用系统 libsqlite3 C API，解压用系统 Compression 框架
 #   （例外：P0 实验分支 p0/xbox-xhome-audio 为 Xbox xHome 只取音频接入
 #    stasel/WebRTC 157.0.0 二进制 xcframework，仅此分支；合入主线前另行确认）
@@ -32,7 +33,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    TARGETED_DEVICE_FAMILY: "2"
+    # 0.2.3：iPhone + iPad 通用（原仅 iPad，family=2）
+    TARGETED_DEVICE_FAMILY: "1,2"
     # 未签名 IPA + TrollStore（巨魔）永久签名安装：
     # 不配置任何签名证书/Team 依赖，构建时关闭代码签名，
     # 打包成未签名 .ipa 后用 TrollStore 安装。
@@ -60,9 +62,10 @@ targets:
       properties:
         CFBundleDisplayName: Vice Radio
         CFBundleName: Vice Radio
-        # 0.2.2：按 GPL-3.0 发布（GPL 口径 B）；版本号不带括号构建号；CFBundleVersion 仍保留数字供系统升级判断。
-        CFBundleShortVersionString: "0.2.2"
-        CFBundleVersion: "10"
+        # 0.2.3：以 0.2.2 为基础适配 iPhone 各分辨率（竖屏/横屏与安全区）；
+        # 按 GPL-3.0 发布（GPL 口径 B）；版本号不带括号构建号；CFBundleVersion 保留数字供系统升级判断。
+        CFBundleShortVersionString: "0.2.3"
+        CFBundleVersion: "11"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # P0 实验分支：Xbox 串流（xHome）需访问本地网络连接同局域网主机（仅「设置 → Xbox 串流」内使用）。
@@ -70,6 +73,11 @@ targets:
         # 后台音频：切到后台/锁屏时继续采集麦克风识别
         UIBackgroundModes:
           - audio
+        # 0.2.3：iPhone 支持竖屏 + 左右横屏（不支持倒置，符合 iPhone 惯例）
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         # iPad 横竖屏全支持
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait

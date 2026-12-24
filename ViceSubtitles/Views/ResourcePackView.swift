@@ -275,41 +275,73 @@ struct ResourcePackView: View {
         })
     }
 
+    /// 0.2.3：包图标（基础包 / 警用包）抽成独立视图，iPhone 窄屏行内复用。
+    private func packIcon(kind: ResourcePackKind) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
+                .fill(kind == .base
+                      ? AnyShapeStyle(LinearGradient(
+                            colors: [accentOnBackground, VicePalette.bayCyan],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                      : AnyShapeStyle(LinearGradient(
+                            colors: [VicePalette.bayCyan, VicePalette.nightPurple],
+                            startPoint: .topLeading, endPoint: .bottomTrailing)))
+            Image(systemName: kind == .base ? "radio.fill" : "shield.lefthalf.filled")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundColor(.white)
+        }
+        .frame(width: 52, height: 52)
+        .shadow(color: accentOnBackground.opacity(0.25), radius: 8, y: 3)
+    }
+
     @ViewBuilder
     private func packRow(kind: ResourcePackKind) -> some View {
         let state = resourcePackManager.state(for: kind)
+        // 0.2.3：iPhone 窄屏把操作按钮放到标题行下方，避免「下载 / 从文件导入 / 取消」
+        // 与图标、标题挤在同一行导致溢出或标题被压缩。
+        let stacked = ViceDeviceLayout.isPhone
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
-                        .fill(kind == .base
-                              ? AnyShapeStyle(LinearGradient(
-                                    colors: [accentOnBackground, VicePalette.bayCyan],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing))
-                              : AnyShapeStyle(LinearGradient(
-                                    colors: [VicePalette.bayCyan, VicePalette.nightPurple],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing)))
-                    Image(systemName: kind == .base ? "radio.fill" : "shield.lefthalf.filled")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(.white)
-                }
-                .frame(width: 52, height: 52)
-                .shadow(color: accentOnBackground.opacity(0.25), radius: 8, y: 3)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(kind.displayName)
-                        .font(.headline)
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(stateColor(state))
-                            .frame(width: 8, height: 8)
-                        Text(state.statusText)
-                            .font(.subheadline)
-                            .foregroundColor(stateColor(state))
+            if stacked {
+                HStack(spacing: 12) {
+                    packIcon(kind: kind)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(kind.displayName)
+                            .font(.headline)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(stateColor(state))
+                                .frame(width: 8, height: 8)
+                            Text(state.statusText)
+                                .font(.subheadline)
+                                .foregroundColor(stateColor(state))
+                                .lineLimit(2)
+                        }
                     }
+                    Spacer(minLength: 0)
                 }
-                Spacer()
-                packActionButton(kind: kind, state: state)
+                HStack(spacing: 8) {
+                    packActionButton(kind: kind, state: state)
+                    Spacer(minLength: 0)
+                }
+            } else {
+                HStack(spacing: 14) {
+                    packIcon(kind: kind)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(kind.displayName)
+                            .font(.headline)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(stateColor(state))
+                                .frame(width: 8, height: 8)
+                            Text(state.statusText)
+                                .font(.subheadline)
+                                .foregroundColor(stateColor(state))
+                        }
+                    }
+                    Spacer()
+                    packActionButton(kind: kind, state: state)
+                }
             }
 
             switch state {
@@ -349,6 +381,9 @@ struct ResourcePackView: View {
                 }
                 .font(.footnote.monospacedDigit())
                 .foregroundColor(.secondary)
+                // 0.2.3：iPhone 窄屏三项信息一行放不下时等比缩小，不截断数字。
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
             }
         }
         .padding(.vertical, 4)

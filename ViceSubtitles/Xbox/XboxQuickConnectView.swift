@@ -86,7 +86,7 @@ struct XboxQuickConnectView: View {
             Label("实验性功能 · 非官方串流协议", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.orange)
-            Text("Xbox 串流通过 xHome 局域网协议连接你的主机，只取游戏音频交给识别引擎：iPad 不出声、不显示画面，电视照常出声；串流期间主机「连接耳机时静音扬声器」需关闭。该协议不是微软官方开放接口（与 Greenlight 相同的客户端身份），存在账号被限制的理论风险，请自行评估后使用。")
+            Text("Xbox 串流通过 xHome 局域网协议连接你的主机，只取游戏音频交给识别引擎：设备不出声、不显示画面，电视照常出声；串流期间主机「连接耳机时静音扬声器」需关闭。该协议不是微软官方开放接口（与 Greenlight 相同的客户端身份），存在账号被限制的理论风险，请自行评估后使用。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
             Text("只在本次识别期间建连，停止识别或断开即删除主机会话；App 不接触微软密码，仅保存本机 token。")
@@ -247,7 +247,7 @@ struct XboxQuickConnectView: View {
                 Text("连接失败：\(message)")
                     .font(.footnote)
                     .foregroundColor(.red)
-                Text("请检查：主机已开机/即时开启待机、同一局域网、iPad 未开会影响 Xbox 域名的代理/加速器；然后点上方按钮重试。")
+                Text("请检查：主机已开机/即时开启待机、同一局域网、设备未开启会影响 Xbox 域名的代理/加速器；然后点上方按钮重试。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }

@@ -1,13 +1,14 @@
 # Vice Radio
 
-让 iPad 成为 GTA VI 的双语字幕副屏。Vice Radio 通过麦克风识别游戏外放的电台节目、歌曲与警用通讯，同步显示英文原文与简体中文翻译。安装资源后即可离线使用。
+让 iPhone 与 iPad 成为 GTA VI 的双语字幕副屏。Vice Radio 通过麦克风识别游戏外放的电台节目、歌曲与警用通讯，同步显示英文原文与简体中文翻译。安装资源后即可离线使用。
 
-支持 **iPadOS 16.6**（iPad mini 6 实测），无需连接主机，无需采集卡。
+支持 **iOS / iPadOS 16.0+**：iPad（iPad mini 6 / iPadOS 16.6 已实测）与 iPhone 各分辨率（0.2.3 起适配，iPhone Air / iOS 27 待实机验收），无需连接主机，无需采集卡。
 
-当前版本 **0.2.2**（实验性合并测试包，按 GPL-3.0 发布，见文末许可证），提供 TrollStore 安装包，也可自签安装。App 名称统一为 Vice Radio（带空格），版本号不再带括号构建号；安装包文件名、Release 标题、README 与 App 内显示名统一使用 Vice Radio，Bundle ID 不变。资源包为 v1.2.0（含警用模板增量）；基础包拆分为音乐 / 电台 / NPC 三包（Gitee 下载），警用包需单独下载（约 1.83 GiB）后才能识别警频内容。0.1.25(26) 合并版仍保留在对应 Release 资产中。
+当前版本 **0.2.3**（以 0.2.2 为基础完成 iPhone 各分辨率适配，实验性合并测试包，按 GPL-3.0 发布，见文末许可证），提供 TrollStore 安装包，也可自签安装。App 名称统一为 Vice Radio（带空格），版本号不再带括号构建号；安装包文件名、Release 标题、README 与 App 内显示名统一使用 Vice Radio，Bundle ID 不变。资源包为 v1.2.0（含警用模板增量）；基础包拆分为音乐 / 电台 / NPC 三包（Gitee 下载），警用包需单独下载（约 1.83 GiB）后才能识别警频内容。0.1.25(26) 合并版仍保留在对应 Release 资产中。
 
 | Release | 内容 |
 | --- | --- |
+| `v0.2.3` | 应用安装包 `ViceRadio-unsigned-0.2.3.ipa` |
 | `v0.2.2` | 应用安装包 `ViceRadio-unsigned-0.2.2.ipa` |
 | `v0.2.1` | 应用安装包 `ViceRadio-unsigned-0.2.1.ipa` |
 | `v0.2.0-p0.8` | 应用安装包 `ViceVideo-unsigned-0.2.0-p0.8.ipa` |
@@ -20,6 +21,7 @@
 
 ## 功能
 
+- **iPhone 适配（0.2.3，待验收）**：iPhone + iPad 通用（`TARGETED_DEVICE_FAMILY = 1,2`），最低 iOS / iPadOS 16.0。覆盖 iPhone SE（375×667）到 Pro Max / Air（440×956）各分辨率：竖屏使用紧凑台标条 + 歌词流，横屏使用单句大字幕；叠加上/下/两侧安全区，避开刘海/灵动岛、横屏两侧安全区与底部 Home 指示条；iPhone 竖屏底部菜单改为单列（开始按钮通栏），横屏改为两行紧凑条；引导页、资源包页、诊断页与 Xbox 面板在窄屏不溢出；界面文案统一为「设备」。iPad 端布局保持 0.2.2 行为不变；iPhone Air / iOS 27 待 PandaQ 实机验收
 - **电台节目**：识别电台节目，显示电台标志与名称
 - **歌曲与歌词**：识别曲名与歌手，同步双语歌词
 - **警用通讯**：调度员字幕，警徽按地点切换所属机构

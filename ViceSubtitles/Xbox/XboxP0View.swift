@@ -238,10 +238,10 @@ struct XboxP0View: View {
                     .font(.footnote.monospacedDigit())
                     .foregroundColor(.secondary)
             }
-            Text("iPad 只取音频、不出声不显示画面；只在点「连接 / 开始识别」时建连，停止或断开即删除主机会话，不待机常连。")
+            Text("设备只取音频、不出声不显示画面；只在点「连接 / 开始识别」时建连，停止或断开即删除主机会话，不待机常连。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
-            Text("主机连接的电视 / 显示器没声音时：这是 Xbox 主机的音频设置，不是 App 静音。请在主机「设置 → 常规 → 音量和音频输出 → 其他选项（高级）」关闭「连接耳机时静音扬声器（Mute speaker audio when headset attached）」。该开关开启时，主机会把串流当作耳机接入并自动静音电视扬声器；关闭后主机电视与 iPad 同时得到音频，电视音量可按需调低。")
+            Text("主机连接的电视 / 显示器没声音时：这是 Xbox 主机的音频设置，不是 App 静音。请在主机「设置 → 常规 → 音量和音频输出 → 其他选项（高级）」关闭「连接耳机时静音扬声器（Mute speaker audio when headset attached）」。该开关开启时，主机会把串流当作耳机接入并自动静音电视扬声器；关闭后主机电视与设备同时得到音频，电视音量可按需调低。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }

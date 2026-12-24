@@ -91,7 +91,7 @@ struct DiagnosticsView: View {
             }
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 150), spacing: 12)],
+                columns: [GridItem(.adaptive(minimum: 128), spacing: 12)],
                 alignment: .leading,
                 spacing: 12
             ) {
@@ -105,7 +105,7 @@ struct DiagnosticsView: View {
 
             candidateCard
 
-            Text("调参参考：电平长期低于 10% 多半是外放太小或 iPad 离太远；分数有起伏但不 LOCKED，多半是阈值/增益问题；警用总认不出时看「候选投票」——首选票数够但领先不足要降余量，首选票数本身就低要查电平/增益。导出日志发我看票数与电平曲线。")
+            Text("调参参考：电平长期低于 10% 多半是外放太小或设备离太远；分数有起伏但不 LOCKED，多半是阈值/增益问题；警用总认不出时看「候选投票」——首选票数够但领先不足要降余量，首选票数本身就低要查电平/增益。导出日志发我看票数与电平曲线。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }
@@ -332,10 +332,21 @@ struct FeedbackFlowView: View {
                         .foregroundColor(.secondary)
                 }
                 Section("将附带") {
-                    LabeledContent("设备信息", value: DiagnosticLog.deviceDescription)
-                        .font(.footnote)
+                    // 0.2.3：设备信息与收件人较长，改为上下两行，iPhone 窄屏不截断。
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("设备信息")
+                        Text(DiagnosticLog.deviceDescription)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     LabeledContent("诊断日志", value: "\(log.totalLineCount) 行")
-                    LabeledContent("收件人", value: "deanpan@muse.ai、pandaq@muse.ai")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("收件人")
+                        Text("deanpan@muse.ai、pandaq@muse.ai")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
             .navigationTitle("发送给 Rio")

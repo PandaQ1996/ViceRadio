@@ -593,6 +593,7 @@ struct StatusPill: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(foreground)
                     .lineLimit(2)
+                    .minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)

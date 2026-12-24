@@ -32,31 +32,69 @@ struct ContentView: View {
     private enum WindowClass { case compact, medium, regular }
 
     private func windowClass(for size: CGSize) -> WindowClass {
+        // 0.2.3：iPhone（各分辨率）统一按紧凑档处理字号与间距；iPad 分屏/侧拉沿用原分档。
+        if isPhone { return .compact }
         if size.width < 560 { return .compact }
         if size.width < 820 { return .medium }
         return .regular
     }
 
-    /// 系统状态栏占用的顶部安全区高度（0.1.14）：根视图 `.ignoresSafeArea(.all)`
-    /// 后 GeometryReader 尺寸是全屏、safeAreaInsets 不可靠，直接取当前窗口的
-    /// safeAreaInsets.top（iPad 全屏状态栏 24pt；分屏/预览取不到时为 0）。
-    private var systemTopInset: CGFloat {
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
-        return max(0, window?.safeAreaInsets.top ?? 0)
+    /// 0.2.3：当前窗口四边安全区（iPhone 刘海/灵动岛、横屏两侧、底部 Home 指示条）。
+    /// 根视图 `.ignoresSafeArea(.all)` 后 GeometryReader 内的 safeAreaInsets 恒为 0，
+    /// 统一从 key window 读取；取不到时为 .zero（iPad 全屏顶部 24pt，分屏/预览为 0）。
+    private var windowInsets: UIEdgeInsets { ViceDeviceLayout.windowInsets }
+    private var isPhone: Bool { ViceDeviceLayout.isPhone }
+    private var systemTopInset: CGFloat { max(0, windowInsets.top) }
+
+    private func isPhoneLandscape(_ size: CGSize) -> Bool {
+        isPhone && size.width > size.height
+    }
+
+    /// iPhone 内容区顶部：顶栏（安全区 + 44pt）下方留 8pt。
+    private func phoneContentTopPad(_ insets: UIEdgeInsets) -> CGFloat {
+        insets.top + 56
+    }
+
+    /// iPhone 底部菜单高度（0.2.3）：竖屏纵向卡片约 368pt，横屏两行紧凑条约 116pt。
+    private func phoneMenuHeight(_ size: CGSize) -> CGFloat {
+        if size.width > size.height {
+            return min(size.height * 0.34, 116)
+        }
+        return min(size.height * 0.56, 368)
+    }
+
+    /// iPhone 底部菜单离屏幕底边（含 Home 指示条安全区）。
+    private func phoneMenuBottomPad(_ size: CGSize, insets: UIEdgeInsets) -> CGFloat {
+        (size.width > size.height ? 8 : 12) + insets.bottom
+    }
+
+    /// iPhone 底部菜单整体占用（菜单 + 底部留白 + 10pt 呼吸），内容区底边据此让位。
+    private func phoneMenuOccupied(_ size: CGSize, insets: UIEdgeInsets) -> CGFloat {
+        phoneMenuHeight(size) + phoneMenuBottomPad(size, insets: insets) + 10
+    }
+
+    /// iPhone 识别中右下浮动按钮占用（按钮 + 安全区 + 呼吸），内容区底边据此让位。
+    private func phoneControlOccupied(_ size: CGSize, insets: UIEdgeInsets) -> CGFloat {
+        (size.width > size.height ? 56 : 64) + insets.bottom
     }
 
     /// 字号随窗口缩放（不改用户设置，放大后自动恢复阅读偏好）。
     private func effectiveFontSize(for size: CGSize) -> Double {
         var scale: Double
-        switch windowClass(for: size) {
-        case .compact: scale = 0.72
-        case .medium: scale = 0.86
-        case .regular: scale = 1.0
+        if isPhone {
+            // 0.2.3：iPhone 按宽度分两档（SE/标准 375–402 → 0.72；Plus/Max/Air 414–440 → 0.76），
+            // 矮屏（SE 667 / 横屏）再收一档，保证当前句与相邻句在屏内。
+            scale = size.width >= 414 ? 0.76 : 0.72
+            if size.height < 700 { scale *= 0.94 }
+            if size.height < 500 { scale *= 0.88 }
+        } else {
+            switch windowClass(for: size) {
+            case .compact: scale = 0.72
+            case .medium: scale = 0.86
+            case .regular: scale = 1.0
+            }
+            if size.height < 500 { scale *= 0.9 }
         }
-        if size.height < 500 { scale *= 0.9 }
         return max(16, settings.fontSize * scale)
     }
 
@@ -260,8 +298,31 @@ struct ContentView: View {
             GeometryReader { geometry in
                 let size = geometry.size
                 let isLandscape = size.width > size.height
-                // 窄窗（侧拉/三分屏）即使横向也走上下堆叠，避免左右栏挤裁切。
-                let useSplitLayout = isLandscape && size.width >= 760
+                let insets = windowInsets
+                let phone = isPhone
+                // 窄窗（侧拉/三分屏）即使横向也走上下堆叠，避免左右栏挤裁切；iPhone 横屏一律上下堆叠。
+                let useSplitLayout = isLandscape && !phone && size.width >= 760
+                let compactClass = windowClass(for: size) == .compact
+                // 底部菜单（0.2.3）：iPhone 走手机专用高度/边距，iPad 保持原值。
+                let menuHeight: CGFloat = phone
+                    ? phoneMenuHeight(size)
+                    : min(size.height * 0.58, size.width < 760 ? 424 : 262)
+                let menuHorizontalPad: CGFloat = phone ? 16 : (compactClass ? 12 : 20)
+                let menuBottomPad: CGFloat = phone
+                    ? phoneMenuBottomPad(size, insets: insets)
+                    : (compactClass ? 12 : 20)
+                // 内容区四边留白：iPhone 叠加安全区并给顶栏/底部菜单/浮动按钮让位；iPad 沿用原值。
+                let contentTopPad: CGFloat = phone
+                    ? phoneContentTopPad(insets)
+                    : (compactClass ? 64 : 72)
+                let contentBottomPad: CGFloat = phone
+                    ? (menuVisible ? phoneMenuOccupied(size, insets: insets)
+                                   : phoneControlOccupied(size, insets: insets))
+                    : ((menuVisible || isWaitingForFirstResult)
+                        ? (compactClass ? 24 : 36)
+                        : (compactClass ? 56 : 76))
+                let contentLeadingPad: CGFloat = phone ? insets.left + 16 : (compactClass ? 18 : 36)
+                let contentTrailingPad: CGFloat = phone ? insets.right + 16 : (compactClass ? 18 : 36)
                 ZStack {
                     immersiveBackground
                     Group {
@@ -274,13 +335,13 @@ struct ContentView: View {
                         }
                     }
                     .animation(.easeInOut(duration: 0.45), value: showStandbyArtwork)
-                    .padding(.horizontal, windowClass(for: size) == .compact ? 18 : 36)
-                    .padding(.top, windowClass(for: size) == .compact ? 64 : 72)
+                    .padding(.leading, contentLeadingPad)
+                    .padding(.trailing, contentTrailingPad)
+                    .padding(.top, contentTopPad)
                     // 0.1.23 整体上移：底边多留 40pt，整块视觉重心上移约 20pt。
                     // 0.2.1：识别等待态沿用待机页占位，切换瞬间主视觉不跳动。
-                    .padding(.bottom, (menuVisible || isWaitingForFirstResult)
-                                 ? (windowClass(for: size) == .compact ? 24 : 36)
-                                 : (windowClass(for: size) == .compact ? 56 : 76))
+                    // 0.2.3：iPhone 底部按菜单/浮动按钮实际占用叠加安全区让位。
+                    .padding(.bottom, contentBottomPad)
                     .frame(width: size.width, height: size.height)
                     .animation(.easeInOut(duration: 0.3), value: windowClass(for: size) == .compact)
                     .animation(.easeInOut(duration: 0.3), value: useSplitLayout)
@@ -323,8 +384,6 @@ struct ContentView: View {
                     if menuVisible {
                         VStack {
                             Spacer()
-                            let menuHeight = min(size.height * 0.58,
-                                                 size.width < 760 ? 424 : 262)
                             ScrollView(.vertical, showsIndicators: false) {
                                 VStack(spacing: 0) {
                                     Spacer(minLength: 0)
@@ -334,8 +393,9 @@ struct ContentView: View {
                             }
                             .frame(height: menuHeight)
                         }
-                        .padding(.horizontal, windowClass(for: size) == .compact ? 12 : 20)
-                        .padding(.bottom, windowClass(for: size) == .compact ? 12 : 20)
+                        .padding(.leading, menuHorizontalPad + (phone ? insets.left : 0))
+                        .padding(.trailing, menuHorizontalPad + (phone ? insets.right : 0))
+                        .padding(.bottom, menuBottomPad)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     topChrome(size: size)
@@ -405,7 +465,7 @@ struct ContentView: View {
                     showXboxQuickConnect = true
                 }
             } message: {
-                Text("通过 xHome 局域网协议连接你的 Xbox 主机，只取游戏音频用于识别：iPad 不出声、不显示画面，电视照常出声（须在主机关闭「连接耳机时静音扬声器」）。\n\n该协议不是微软官方接口（与 Greenlight 同款客户端身份），存在账号被限制的理论风险；只在识别期间建连，停止即断开并删除主机会话。App 不接触微软密码。\n\n首次使用会依次引导微软设备码登录、选择主机并连接，串流就绪后自动开始识别。")
+                Text("通过 xHome 局域网协议连接你的 Xbox 主机，只取游戏音频用于识别：设备不出声、不显示画面，电视照常出声（须在主机关闭「连接耳机时静音扬声器」）。\n\n该协议不是微软官方接口（与 Greenlight 同款客户端身份），存在账号被限制的理论风险；只在识别期间建连，停止即断开并删除主机会话。App 不接触微软密码。\n\n首次使用会依次引导微软设备码登录、选择主机并连接，串流就绪后自动开始识别。")
             }
             .onChange(of: settings.audioInputChoice) { choice in
                 // 从 Xbox 串流切回麦克风且未在识别：同时释放主机会话（不待机常连）。
@@ -530,12 +590,16 @@ struct ContentView: View {
 
     private func topChrome(size: CGSize) -> some View {
         let compact = size.width < 560
+        let insets = windowInsets
+        let phone = isPhone
+        // 0.2.3：iPhone 横屏虽可显示「Vice Radio」文字，但按钮仍按紧凑宽度（34pt）排布。
+        let tightButtons = phone || compact
         return VStack {
             HStack(alignment: .center, spacing: compact ? 8 : 12) {
                 // 0.2.0(8)：左上品牌去胶囊底，改 ViceFrequency 式声波小图标 + 白色粗体「Vice Radio」
                 // （中间留空格；无胶囊底、无 FM 数字、无刻度）。小窗只留波形图标。
                 HStack(spacing: 7) {
-                    brandWaveformMark(compact: compact)
+                    brandWaveformMark(compact: tightButtons)
                     // 0.1.25：居中布局且已识别电台时，改放「宽版台标 + 台名」，
                     // 省略「Vice Radio」文字（品牌由左侧声波图标保留）。
                     let showsStationInCapsule: Bool = {
@@ -589,6 +653,7 @@ struct ContentView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundColor(foreground)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(Capsule().fill(
@@ -617,18 +682,18 @@ struct ContentView: View {
                 HStack(spacing: compact ? 2 : 4) {
                     chromeButton(icon: centeredLayout ? "rectangle.split.2x1" : "text.aligncenter",
                                  active: centeredLayout, label: "布局切换",
-                                 compact: compact) {
+                                 compact: tightButtons) {
                         withAnimation(.easeInOut(duration: 0.3)) { centeredLayout.toggle() }
                     }
                     chromeButton(icon: focusMode ? "eye.slash.fill" : "eye",
                                  active: focusMode,
                                  label: focusMode ? "退出专注模式" : "专注模式",
-                                 compact: compact) {
+                                 compact: tightButtons) {
                         setFocusMode(!focusMode)
                     }
                     chromeButton(icon: "globe", active: false,
                                  label: "语言模式 \(settings.languageMode.displayName)",
-                                 compact: compact) {
+                                 compact: tightButtons) {
                         let modes = SubtitleLanguageMode.allCases
                         if let i = modes.firstIndex(of: settings.languageMode) {
                             settings.languageMode = modes[(i + 1) % modes.count]
@@ -638,7 +703,7 @@ struct ContentView: View {
                         Image(systemName: "gearshape")
                             .font(.body.weight(.semibold))
                             .foregroundColor(foreground)
-                            .frame(width: compact ? 34 : 40, height: 36)
+                            .frame(width: tightButtons ? 34 : 40, height: 36)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("设置")
@@ -651,12 +716,14 @@ struct ContentView: View {
             }
             Spacer()
         }
-        // 与主内容 36pt 参考线对齐（0.1.13，原 28px 左缘比内容差 8pt）。
-        .padding(.horizontal, compact ? 14 : 36)
-        // 让开系统状态栏（0.1.14）：原 18pt 让左上品牌胶囊紧贴状态栏日期/时间、
-        // 右上按钮胶囊紧贴电量/Wi-Fi；改为 状态栏安全区 + 12pt
-        // （iPad 全屏 24+12=36，胶囊 36…80），两行之间留出呼吸间距。
-        .padding(.top, systemTopInset + 12)
+        // 与主内容参考线对齐（0.1.13，原 28px 左缘比内容差 8pt）；0.2.3 iPhone 加横屏两侧安全区。
+        .padding(.leading, (phone ? 16 : (compact ? 14 : 36)) + (phone ? insets.left : 0))
+        .padding(.trailing, (phone ? 16 : (compact ? 14 : 36)) + (phone ? insets.right : 0))
+        // 让开系统状态栏（0.1.14）：iPad 状态栏安全区 + 12pt（24+12=36，胶囊 36…80）；
+        // 0.2.3 iPhone 竖屏安全区（刘海/灵动岛）+ 4pt，横屏无状态栏留 8pt。
+        .padding(.top, phone
+                 ? (insets.top > 0 ? insets.top + 4 : 8)
+                 : systemTopInset + 12)
         // 0.1.24：chrome 显隐下放到各分组（左上品牌默认模式常显），外层不再整体隐藏。
         .animation(.easeInOut(duration: 0.4), value: chromeVisible)
     }
@@ -721,7 +788,9 @@ struct ContentView: View {
     private func idleStandbyLayout(size: CGSize) -> some View {
         let landscape = size.width >= 760 && size.width > size.height
         return Group {
-            if landscape {
+            if isPhone {
+                phoneStandbyLayout(size: size, landscape: size.width > size.height)
+            } else if landscape {
                 HStack(alignment: .center, spacing: size.width < 900 ? 20 : 40) {
                     idleBrandColumn(size: size, landscape: true)
                     idleCallToAction(size: size, landscape: true)
@@ -734,7 +803,102 @@ struct ContentView: View {
             }
         }
         // 0.2.0(7)：底部菜单常显（宽窗 262pt / 窄窗 424pt），整块按菜单实际高度上提，说明小字不再被面板压住。
-        .padding(.bottom, menuReservedHeight(size))
+        // 0.2.3：iPhone 由外层内容区统一按菜单/浮动按钮占用让位，这里不再重复叠加。
+        .padding(.bottom, isPhone ? 0 : menuReservedHeight(size))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 0.2.3 iPhone 待机页：按可用高度分三档（紧凑/中/大），竖屏纵向叠放、横屏左右并排；
+    /// 顶部让开顶栏，底部让开菜单或右下开始按钮；全部为展示层，不拦截点屏手势。
+    private func phoneStandbyLayout(size: CGSize, landscape: Bool) -> some View {
+        let insets = windowInsets
+        let occupied = menuVisible
+            ? phoneMenuOccupied(size, insets: insets)
+            : phoneControlOccupied(size, insets: insets)
+        let avail = size.height - phoneContentTopPad(insets) - occupied
+        let tight = !landscape && avail < 270
+        let medium = !landscape && avail >= 270 && avail < 340
+        let rLogo: CGFloat = landscape ? 92 : (tight ? 52 : (medium ? 76 : 96))
+        let artHeight: CGFloat = landscape ? 88 : (tight ? 68 : (medium ? 96 : 120))
+        let brandFont: Font = landscape
+            ? Font.subheadline.bold()
+            : (tight ? Font.footnote.bold()
+                     : (medium ? Font.headline.bold() : Font.title3.bold()))
+        let ctaSize: CGFloat = landscape ? 16 : (tight ? 15 : (medium ? 18 : 20))
+        let showBrandSub = !landscape && avail >= 330
+        let showDesc = !landscape && avail >= 360
+
+        let brand = VStack(spacing: landscape ? 8 : (tight ? 4 : 8)) {
+            if let rLogoImage = UIImage(named: "idle-rockstar-logo") {
+                Image(uiImage: rLogoImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: rLogo, height: rLogo)
+                    .shadow(color: Color(red: 1.0, green: 0.36, blue: 0.72).opacity(0.42),
+                            radius: tight ? 14 : 20, y: 4)
+                    .accessibilityLabel("Rockstar Games")
+            } else {
+                StationBadge(theme: stationTheme, isActive: false, size: rLogo)
+            }
+            VStack(spacing: 3) {
+                Text("Vice Radio")
+                    .font(brandFont)
+                    .foregroundColor(.white)
+                if showBrandSub {
+                    Text("GTA VI 电台 · 歌词 · 对讲字幕")
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.white.opacity(0.66))
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+
+        let cta = VStack(spacing: landscape ? 8 : (tight ? 4 : 8)) {
+            if let art = UIImage(named: "idle-gta6-logo") {
+                Image(uiImage: art)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(maxWidth: landscape ? 220 : (tight ? 190 : 270), maxHeight: artHeight)
+                    .shadow(color: Color(red: 0.86, green: 0.30, blue: 0.72).opacity(0.35),
+                            radius: tight ? 14 : 22)
+                    .accessibilityLabel("Grand Theft Auto VI")
+            }
+            VStack(spacing: 4) {
+                Text(viewModel.isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
+                    .font(.system(size: ctaSize, weight: .bold))
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                if showDesc {
+                    Text("把设备放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+
+        return Group {
+            if landscape {
+                HStack(alignment: .center, spacing: 20) {
+                    brand
+                    cta
+                }
+            } else {
+                VStack(spacing: tight ? 10 : (medium ? 14 : 18)) {
+                    brand
+                    cta
+                }
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -816,7 +980,7 @@ struct ContentView: View {
                     .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
                     .multilineTextAlignment(.center)
                 if landscape || size.height >= 600 {
-                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                    Text("把设备放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
                         .font(.subheadline.weight(.medium))
                         .foregroundColor(.white.opacity(0.72))
                         .multilineTextAlignment(.center)
@@ -843,7 +1007,11 @@ struct ContentView: View {
         // 0.2.0(7)：设置里可调 NPC 浮层字体大小与方块大小（只影响本浮层）。
         let fScale = max(0.6, CGFloat(settings.npcOverlayFontScale))
         let bScale = max(0.6, CGFloat(settings.npcOverlayBoxScale))
-        let cardWidth = min(460 * bScale, max(220, size.width - 84))
+        // 0.2.3：iPhone 横屏扣掉两侧安全区与 32pt 边距，竖屏扣 64pt。
+        let insets = windowInsets
+        let safeCardWidth = size.width
+            - (isPhone ? insets.left + insets.right + 32 : 84)
+        let cardWidth = min(460 * bScale, max(220, safeCardWidth))
 
         let badge = ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -940,7 +1108,7 @@ struct ContentView: View {
             .shadow(color: jade.opacity(isLightBackground ? 0.10 : 0.18), radius: 18)
             Spacer()
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, isPhone ? 12 : 24)
         .padding(.top, systemTopInset + (compact ? 58 : 68))
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
@@ -1041,7 +1209,8 @@ struct ContentView: View {
     }
 
     private func bottomRightControl(size: CGSize) -> some View {
-        VStack {
+        let insets = windowInsets
+        return VStack {
             Spacer()
             HStack {
                 Spacer()
@@ -1078,23 +1247,32 @@ struct ContentView: View {
                 .animation(.easeInOut(duration: 0.4), value: chromeVisible)
             }
         }
-        .padding(.horizontal, size.width < 560 ? 14 : 36)
-        // 菜单可见时本按钮不渲染（1），底部间距固定即可。
-        .padding(.bottom, 26)
+        .padding(.leading, isPhone ? insets.left + 16 : (size.width < 560 ? 14 : 36))
+        .padding(.trailing, isPhone ? insets.right + 16 : (size.width < 560 ? 14 : 36))
+        // 菜单可见时本按钮不渲染（1），底部间距固定即可；0.2.3 iPhone 叠加 Home 指示条安全区。
+        .padding(.bottom, isPhone ? (isPhoneLandscape(size) ? 8 : 12) + insets.bottom : 26)
     }
 
     private func portraitLayout(size: CGSize) -> some View {
+        let phone = isPhone
+        let phoneLandscape = phone && size.width > size.height
         let compact = windowClass(for: size) == .compact || size.height < 560
-        return VStack(spacing: compact ? 18 : 32) {
-            if !focusMode {
-                if compact {
-                    stationPanel(logoSize: 84, compact: true)
+        // 0.2.3：iPhone 竖屏用横向紧凑台标条（logo 左、台名/标签右）给歌词流留高度；
+        // 横屏更矮 logo 再收一档；待机且菜单展开时底部已有开始面板，隐藏空台标条避免挤压。
+        let hideStationHeader = phone && !viewModel.isRecognizing && menuVisible
+        let phoneLogo: CGFloat = phoneLandscape ? 64 : min(80, size.width * 0.22)
+        return VStack(spacing: phone ? (phoneLandscape ? 10 : 14) : (compact ? 18 : 32)) {
+            if !focusMode && !hideStationHeader {
+                if compact || phone {
+                    stationPanel(logoSize: phone ? phoneLogo : 84, compact: true)
                 } else {
                     stationPanel(logoSize: min(180, size.width * 0.30), compact: false)
                 }
             }
             subtitlePanel(alignment: .center, size: size)
-            Spacer(minLength: 0)
+            if !phone {
+                Spacer(minLength: 0)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1380,7 +1558,7 @@ struct ContentView: View {
             // Equatable 面板不被 0.15s 电平刷新打断滚动动画。
             inputLevel: viewModel.currentLine == nil
                 ? viewModel.inputLevel : 0,
-            compactHeight: size.height < 560,
+            compactHeight: size.height < 560 || (isPhone && menuVisible),
             foreground: foreground,
             isLightBackground: isLightBackground,
             isGap: viewModel.isSubtitleGap,
@@ -1398,50 +1576,60 @@ struct ContentView: View {
     // MARK: - 二级菜单
 
     private func secondaryMenu(size: CGSize) -> some View {
+        let phone = isPhone
         let compact = size.width < 760
-        return VStack(spacing: compact ? 12 : 14) {
-            audioSourceControl(compact: compact)
-            if compact {
+        let landscapePhone = phone && size.width > size.height
+        return Group {
+            if landscapePhone {
+                phoneLandscapeMenu
+            } else if phone {
+                phonePortraitMenu
+            } else if compact {
                 // 小窗堆叠：每行只放得下的内容，按钮不挤出屏幕。
-                HStack(spacing: 10) {
-                    startButton(compact: true)
-                    Spacer(minLength: 0)
-                    menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
-                    menuLink(icon: "waveform.path.ecg", label: "诊断") {
-                        DiagnosticsView(log: viewModel.diagnosticLog)
+                VStack(spacing: 12) {
+                    audioSourceControl(compact: true)
+                    HStack(spacing: 10) {
+                        startButton(compact: true)
+                        Spacer(minLength: 0)
+                        menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
+                        menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                            DiagnosticsView(log: viewModel.diagnosticLog)
+                        }
+                        menuLink(icon: "gearshape", label: "设置") { SettingsView() }
                     }
-                    menuLink(icon: "gearshape", label: "设置") { SettingsView() }
-                }
-                levelMeterRow
-                fontSliderRow(compact: true)
-                HStack(spacing: 12) {
-                    appearancePicker(width: 168)
-                    Spacer(minLength: 0)
-                    themeCircles(diameter: 24)
-                }
-                matchMetaRow
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(spacing: 18) {
-                    startButton(compact: false)
                     levelMeterRow
-                    Spacer()
-                    menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
-                    menuLink(icon: "waveform.path.ecg", label: "诊断") {
-                        DiagnosticsView(log: viewModel.diagnosticLog)
+                    fontSliderRow(compact: true)
+                    HStack(spacing: 12) {
+                        appearancePicker(width: 168)
+                        Spacer(minLength: 0)
+                        themeCircles(diameter: 24)
                     }
-                    menuLink(icon: "gearshape", label: "设置") { SettingsView() }
-                }
-                HStack(spacing: 18) {
-                    fontSliderRow(compact: false)
-                    appearancePicker(width: 210)
-                    themeCircles(diameter: 28)
-                    Spacer()
                     matchMetaRow
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    HStack(spacing: 18) {
+                        startButton(compact: false)
+                        levelMeterRow
+                        Spacer()
+                        menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
+                        menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                            DiagnosticsView(log: viewModel.diagnosticLog)
+                        }
+                        menuLink(icon: "gearshape", label: "设置") { SettingsView() }
+                    }
+                    HStack(spacing: 18) {
+                        fontSliderRow(compact: false)
+                        appearancePicker(width: 210)
+                        themeCircles(diameter: 28)
+                        Spacer()
+                        matchMetaRow
+                    }
                 }
             }
         }
-        .padding(compact ? 14 : 18)
+        .padding(phone ? (landscapePhone ? 10 : 12) : (compact ? 14 : 18))
         .background(
             RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
                 .fill(.ultraThinMaterial)
@@ -1449,6 +1637,62 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
                         .strokeBorder(chipStroke, lineWidth: 1)))
         .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
+    }
+
+    /// 0.2.3 iPhone 竖屏菜单：单列排布，主按钮通栏、资源包/诊断/设置一行，控件互不挤压。
+    private var phonePortraitMenu: some View {
+        VStack(spacing: 10) {
+            audioSourceControl(compact: true)
+            startButton(compact: true, expanded: true)
+            HStack(spacing: 10) {
+                menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
+                menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                    DiagnosticsView(log: viewModel.diagnosticLog)
+                }
+                menuLink(icon: "gearshape", label: "设置") { SettingsView() }
+                Spacer(minLength: 0)
+            }
+            levelMeterRow
+                .frame(maxWidth: .infinity, alignment: .leading)
+            fontSliderRow(compact: true)
+            HStack(spacing: 10) {
+                appearancePicker(width: 150)
+                Spacer(minLength: 0)
+                themeCircles(diameter: 22)
+            }
+            matchMetaRow
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 0.2.3 iPhone 横屏菜单：两行紧凑条，利用横向空间，只占约 116pt 高度。
+    private var phoneLandscapeMenu: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Picker("音频源", selection: $settings.audioInputChoice) {
+                    ForEach(AudioInputChoice.allCases) { choice in
+                        Text(choice.displayName).tag(choice)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 176)
+                .disabled(viewModel.isRecognizing || viewModel.isPreparing)
+                startButton(compact: true)
+                Spacer(minLength: 0)
+                menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
+                menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                    DiagnosticsView(log: viewModel.diagnosticLog)
+                }
+                menuLink(icon: "gearshape", label: "设置") { SettingsView() }
+            }
+            HStack(spacing: 10) {
+                levelMeterRow
+                fontSliderRow(compact: true)
+                appearancePicker(width: 150)
+                themeCircles(diameter: 22)
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     // MARK: - 0.2.0(5) 显式音源选择 / 一键连接 / 掉线恢复
@@ -1524,8 +1768,10 @@ struct ContentView: View {
                 Spacer(minLength: 0)
             }
             Text(isXboxStartMode
-                 ? "Xbox 串流：只取主机音频（iPad 不出声、不显示画面）；使用固定识别参数，麦克风参数不生效。未连接时点下方「连接 Xbox 并开始识别」。"
-                 : "麦克风：用 iPad 聆听电视/音箱外放；灵敏度与麦克风参数生效。")
+                 ? (isPhone
+                    ? "Xbox 串流：只取主机音频（设备不出声、不显示画面）；使用固定识别参数。未连接时点下方「连接 Xbox 并开始识别」。"
+                    : "Xbox 串流：只取主机音频（设备不出声、不显示画面）；使用固定识别参数，麦克风参数不生效。未连接时点下方「连接 Xbox 并开始识别」。")
+                 : "麦克风：用设备聆听电视/音箱外放；灵敏度与麦克风参数生效。")
                 .font(.caption)
                 .foregroundColor(foreground.opacity(0.68))
                 .lineLimit(2)
@@ -1583,7 +1829,7 @@ struct ContentView: View {
                 }
             }
             .padding(16)
-            .frame(maxWidth: min(420, max(260, size.width - 48)), alignment: .leading)
+            .frame(maxWidth: min(420, max(260, size.width - (isPhone ? windowInsets.left + windowInsets.right + 32 : 48))), alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
                     .fill(.ultraThinMaterial)
@@ -1594,11 +1840,12 @@ struct ContentView: View {
             .shadow(color: .black.opacity(0.35), radius: 18, y: 6)
             Spacer()
         }
-        .padding(.top, systemTopInset + 70)
-        .padding(.horizontal, 24)
+        .padding(.top, systemTopInset + (isPhone ? 58 : 70))
+        .padding(.leading, (isPhone ? 16 : 24) + (isPhone ? windowInsets.left : 0))
+        .padding(.trailing, (isPhone ? 16 : 24) + (isPhone ? windowInsets.right : 0))
     }
 
-    private func startButton(compact: Bool) -> some View {
+    private func startButton(compact: Bool, expanded: Bool = false) -> some View {
         Button {
             handleStartAction()
         } label: {
@@ -1607,8 +1854,10 @@ struct ContentView: View {
                 .font(compact ? .subheadline.bold() : .headline.bold())
                 .foregroundColor(.white)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .padding(.horizontal, compact ? 16 : 26)
                 .padding(.vertical, compact ? 11 : 13)
+                .frame(maxWidth: expanded ? .infinity : nil)
                 .background(
                     RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
                         // 开始态渐变接主题色（7，浅底加深保对比）；
@@ -2234,7 +2483,7 @@ private struct SubtitlePanelView: View, Equatable {
                     .foregroundColor(showTitle ? foreground.opacity(0.68) : foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
                 if !showTitle {
-                    Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                    Text("把设备放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
                         .font(.subheadline)
                         .foregroundColor(foreground.opacity(0.78))
                         .multilineTextAlignment(centered ? .center : .leading)
@@ -2244,7 +2493,7 @@ private struct SubtitlePanelView: View, Equatable {
                     .font(.system(size: fontSize * 0.9, weight: .bold))
                     .foregroundColor(foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
-                Text("把 iPad 放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
+                Text("把设备放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
                     .font(.subheadline)
                     .foregroundColor(foreground.opacity(0.78))
                     .multilineTextAlignment(centered ? .center : .leading)
