@@ -27,6 +27,9 @@ final class XboxWebRTCClient: NSObject, RTCPeerConnectionDelegate, @unchecked Se
     var onConnectionState: ((RTCPeerConnectionState) -> Void)?
 
     private var localCandidates: [RTCIceCandidate] = []
+    // 0.2.0(7) 诊断：统计收到的音视频轨道数，供第 9 条（串流下路人语音）定位。
+    private var audioReceivers = 0
+    private var videoReceivers = 0
     private var gatheringComplete = false
     private var firstReflexive: Date?
     private let lock = NSLock()
@@ -83,6 +86,16 @@ final class XboxWebRTCClient: NSObject, RTCPeerConnectionDelegate, @unchecked Se
     }
 
     func setRemoteAnswer(_ sdp: String) async throws {
+        // 0.2.0(7) 诊断：记录 SDP answer 的音频/视频 m-line 数与音频编码行数，
+        // 用于判断主机是否提供了多于一路音频（如路人/语音通道在另一路）。
+        let sdpLines = sdp.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let audioMLines = sdpLines.filter { $0.hasPrefix("m=audio") }.count
+        let videoMLines = sdpLines.filter { $0.hasPrefix("m=video") }.count
+        let audioCodecs = sdpLines.filter {
+            $0.hasPrefix("a=rtpmap:") && ($0.contains("opus") || $0.contains("PCMU") || $0.contains("PCMA") || $0.contains("G722") || $0.contains("red"))
+        }.count
+        DiagnosticLog.shared.log("XBOX-WEBRTC", "SDP answer：音频 m-line \(audioMLines) 条，视频 \(videoMLines) 条，音频 rtpmap \(audioCodecs) 条")
         let desc = RTCSessionDescription(type: .answer, sdp: sdp)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             pc.setRemoteDescription(desc) { err in
@@ -183,9 +196,11 @@ final class XboxWebRTCClient: NSObject, RTCPeerConnectionDelegate, @unchecked Se
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
         if let a = rtpReceiver.track as? RTCAudioTrack {
             a.isEnabled = true
-            DiagnosticLog.shared.log("XBOX-WEBRTC", "收到音频轨（48 kHz 立体声 → tap）")
+            audioReceivers += 1
+            DiagnosticLog.shared.log("XBOX-WEBRTC", "收到音频轨 #\(audioReceivers)（48 kHz 立体声 → tap）")
         } else if rtpReceiver.track is RTCVideoTrack {
-            DiagnosticLog.shared.log("XBOX-WEBRTC", "收到视频轨（不挂渲染/解码）")
+            videoReceivers += 1
+            DiagnosticLog.shared.log("XBOX-WEBRTC", "收到视频轨 #\(videoReceivers)（不挂渲染/解码）")
         }
     }
 

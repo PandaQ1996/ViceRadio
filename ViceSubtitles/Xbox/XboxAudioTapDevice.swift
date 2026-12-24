@@ -275,8 +275,27 @@ final class XboxAudioTapDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
         }
     }
 
+    /// 0.2.0(7) 诊断：每 5 秒记录左右声道各自电平（dB），用于判断人声/路人语音是否只在一侧或未进流。
+    private var lastChannelLevelLog = Date.distantPast
+
     private func convertAndEmit(stereoInterleaved: [Int16], frames: Int) {
         guard frames > 0, let converter else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastChannelLevelLog) >= 5, frames * 2 <= stereoInterleaved.count {
+            lastChannelLevelLog = now
+            var sumL = 0.0, sumR = 0.0
+            for i in 0..<frames {
+                let l = Double(stereoInterleaved[i * 2]) / 32768.0
+                let r = Double(stereoInterleaved[i * 2 + 1]) / 32768.0
+                sumL += l * l
+                sumR += r * r
+            }
+            let n = Double(max(frames, 1))
+            let dbL = 10 * log10(max(sumL / n, 1e-12))
+            let dbR = 10 * log10(max(sumR / n, 1e-12))
+            DiagnosticLog.shared.log("XBOX-AUDIO",
+                String(format: "声道电平 L=%.1f dB R=%.1f dB（左右分开统计）", dbL, dbR))
+        }
         guard let inBuf = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(frames)),
               let channels = inBuf.floatChannelData else { return }
         inBuf.frameLength = AVAudioFrameCount(frames)

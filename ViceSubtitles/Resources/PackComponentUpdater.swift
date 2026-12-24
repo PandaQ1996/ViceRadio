@@ -255,20 +255,31 @@ final class PackComponentUpdater: ObservableObject {
         }
     }
 
-    /// 拉取 manifest.json 与独立签名文件 manifest.json.sig，并做 Ed25519 验签。
-    /// 校验失败一律视为不可信，不更新、不改变本地组件。
-    private static func fetchManifestData() async throws -> Data {
-        var request = URLRequest(url: ResourcePackConfig.componentManifestURL)
-        request.timeoutInterval = 10
+    /// 0.2.0(7) 双源：GitHub 主源 + Gitee 镜像（同仓库同名 Release 同路径）。
+    /// manifest 结构不变；组件 url 仍是 GitHub 绝对地址，下载失败时自动改拼 Gitee 前缀重试。
+    private static func mirrorURL(for url: URL) -> URL? {
+        let github = "https://github.com/PandaQ1996/ViceRadio/releases/download/"
+        let gitee = "https://gitee.com/PandaQ1996/ViceRadio/releases/download/"
+        let s = url.absoluteString
+        if s.hasPrefix(github) {
+            return URL(string: gitee + String(s.dropFirst(github.count)))
+        }
+        return nil
+    }
+
+    /// 从单一源拉取 manifest.json 与 manifest.json.sig 并验签（失败抛错）。
+    private static func fetchManifest(from base: URL) async throws -> Data {
+        var request = URLRequest(url: base)
+        request.timeoutInterval = 8
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw NSError(domain: "ViceRadio.PackManifest", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "manifest 暂不可用"])
         }
-        let sigURL = ResourcePackConfig.componentManifestURL.appendingPathExtension("sig")
+        let sigURL = base.appendingPathExtension("sig")
         var sigRequest = URLRequest(url: sigURL)
-        sigRequest.timeoutInterval = 10
+        sigRequest.timeoutInterval = 8
         sigRequest.cachePolicy = .reloadIgnoringLocalCacheData
         let (sigData, sigResponse) = try await URLSession.shared.data(for: sigRequest)
         guard let sigHTTP = sigResponse as? HTTPURLResponse, (200..<300).contains(sigHTTP.statusCode) else {
@@ -277,6 +288,40 @@ final class PackComponentUpdater: ObservableObject {
         }
         try verifySignature(manifestData: data, signatureData: sigData)
         return data
+    }
+
+    /// 拉取 manifest：后台并行探测 GitHub 与 Gitee，取「连通且验签通过」中最先返回的源；
+    /// 验签、SHA-256 校验规则与单源完全一致，不要求用户挂代理或手动切换。
+    private static func fetchManifestData() async throws -> Data {
+        let primary = ResourcePackConfig.componentManifestURL
+        var sources: [(String, URL)] = [("GitHub", primary)]
+        if let mirror = mirrorURL(for: primary) { sources.append(("Gitee", mirror)) }
+        let outcome: Result<Data, Error> = await withTaskGroup(of: (String, Result<Data, Error>).self) { group in
+            for (name, url) in sources {
+                group.addTask {
+                    do {
+                        return (name, Result<Data, Error>.success(try await fetchManifest(from: url)))
+                    } catch {
+                        return (name, Result<Data, Error>.failure(error))
+                    }
+                }
+            }
+            var firstError: Error?
+            while let (name, result) = await group.next() {
+                switch result {
+                case .success(let data):
+                    DiagnosticLog.shared.log("PACK", "manifest 来源=\(name)（双源自动选，验签通过）")
+                    group.cancelAll()
+                    return .success(data)
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                    DiagnosticLog.shared.log("PACK", "manifest 来源=\(name) 失败：\(error.localizedDescription)")
+                }
+            }
+            return .failure(firstError ?? NSError(domain: "ViceRadio.PackManifest", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "manifest 暂不可用"]))
+        }
+        return try outcome.get()
     }
 
     /// Ed25519 验签：签 manifest.json 原始字节；签名文件内容为十六进制（允许首尾空白/换行）。
@@ -427,11 +472,34 @@ final class PackComponentUpdater: ObservableObject {
                 NSLocalizedDescriptionKey: "组件下载地址必须为 HTTPS，已拒绝 \(comp.displayName)"])
         }
         await MainActor.run { self.state = .downloading(component: comp.displayName, progress: 0) }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 600
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "ViceRadio.PackManifest", code: 3, userInfo: [
+        // 0.2.0(7) 双源下载：先 GitHub 主源，失败（超时/非 200/网络不可达）自动改拼 Gitee 镜像重试；
+        // 字节数与 SHA-256 校验在拿到数据后统一执行，规则不变。
+        var downloadURLs: [URL] = [url]
+        if let mirror = Self.mirrorURL(for: url) { downloadURLs.append(mirror) }
+        var downloaded: Data?
+        var lastDownloadError: Error?
+        for (index, candidate) in downloadURLs.enumerated() {
+            var request = URLRequest(url: candidate)
+            request.timeoutInterval = 600
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            do {
+                let (chunk, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw NSError(domain: "ViceRadio.PackManifest", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "下载失败（HTTP 非 200）"])
+                }
+                downloaded = chunk
+                if index > 0 {
+                    DiagnosticLog.shared.log("PACK", "组件 \(comp.id) 从镜像源 \(candidate.host ?? "-") 下载成功")
+                }
+                break
+            } catch {
+                lastDownloadError = error
+                DiagnosticLog.shared.log("PACK", "组件 \(comp.id) 下载源 \(candidate.host ?? "-") 失败：\(error.localizedDescription)")
+            }
+        }
+        guard let data = downloaded else {
+            throw lastDownloadError ?? NSError(domain: "ViceRadio.PackManifest", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "下载失败（HTTP 非 200）"])
         }
         guard Int64(data.count) == comp.bytes else {

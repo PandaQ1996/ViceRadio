@@ -321,6 +321,10 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     topChrome(size: size)
+                    // 0.2.0(7)：居中布局的宽屏右侧空白放常驻信息栏（音源/状态/电台/当前内容）。
+                    if centeredLayout, !focusMode, size.width >= 1100, size.width > size.height {
+                        infoRail(size: size)
+                    }
                     // 菜单与开始胶囊互斥（1）：菜单可见时不渲染浮动按钮，
                     // 开始/停止只走菜单内按钮；菜单收起才显示右下胶囊。
                     if !menuVisible {
@@ -333,10 +337,6 @@ struct ContentView: View {
                             .transition(.asymmetric(
                                 insertion: .move(edge: .top).combined(with: .opacity),
                                 removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))))
-                    }
-                    // 0.2.0(5)：识别中常驻音源提示（不受自动沉浸 chrome 隐藏影响）。
-                    if viewModel.isRecognizing {
-                        activeSourceBadge(size: size)
                     }
                     // 0.2.0(5)：Xbox 串流掉线：暂停并明确给出「重连 / 切回麦克风」，不静默回退。
                     if viewModel.xboxStreamLost {
@@ -681,10 +681,16 @@ struct ContentView: View {
                 }
             }
         }
-        // 底部菜单（约 262pt）常显：把主视觉整体上提，避免被毛玻璃面板压住。
-        .padding(.bottom, windowClass(for: size) == .compact
-                 ? (size.height < 560 ? 64 : 96) : 170)
+        // 0.2.0(7)：底部菜单常显（宽窗 262pt / 窄窗 424pt），整块按菜单实际高度上提，说明小字不再被面板压住。
+        .padding(.bottom, menuReservedHeight(size))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 底部菜单占位高度（0.2.0(7)）：与菜单 frame 计算保持一致，另加底部间距与 12pt 呼吸。
+    private func menuReservedHeight(_ size: CGSize) -> CGFloat {
+        let menuHeight = min(size.height * 0.58, size.width < 760 ? 424 : 262)
+        let bottomInset: CGFloat = windowClass(for: size) == .compact ? 12 : 20
+        return min(menuHeight + bottomInset + 12, size.height * 0.52)
     }
 
     /// 左列：R★ 霓虹黑卡标志（idle-rockstar-logo）+ 品牌副标。
@@ -777,7 +783,10 @@ struct ContentView: View {
         let jade = VicePalette.palmGreen
         let cyan = VicePalette.bayCyan
         let compact = windowClass(for: size) == .compact
-        let cardWidth = min(460, max(220, size.width - 84))
+        // 0.2.0(7)：设置里可调 NPC 浮层字体大小与方块大小（只影响本浮层）。
+        let fScale = max(0.6, CGFloat(settings.npcOverlayFontScale))
+        let bScale = max(0.6, CGFloat(settings.npcOverlayBoxScale))
+        let cardWidth = min(460 * bScale, max(220, size.width - 84))
 
         let badge = ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -803,11 +812,11 @@ struct ContentView: View {
 
         let header = HStack(spacing: 6) {
             Text("路人对话")
-                .font(.system(size: 10.5, weight: .heavy))
+                .font(.system(size: 10.5 * fScale, weight: .heavy))
                 .tracking(1.6)
                 .foregroundColor(jade)
             Text("NPC")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 9 * fScale, weight: .bold))
                 .tracking(1.2)
                 .foregroundColor(.white.opacity(0.36))
             Capsule()
@@ -819,7 +828,7 @@ struct ContentView: View {
         let lines = VStack(alignment: .leading, spacing: 3) {
             if showZH {
                 Text(zh)
-                    .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                    .font(.system(size: (compact ? 15 : 17) * fScale, weight: .semibold))
                     .foregroundColor(.white)
                     .lineSpacing(2)
                     .lineLimit(3)
@@ -827,7 +836,7 @@ struct ContentView: View {
             }
             if showEN {
                 Text(en)
-                    .font(.system(size: compact ? 11.5 : 12.5, weight: .medium))
+                    .font(.system(size: (compact ? 11.5 : 12.5) * fScale, weight: .medium))
                     .foregroundColor(.white.opacity(0.70))
                     .lineSpacing(1.5)
                     .lineLimit(3)
@@ -846,9 +855,9 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.leading, 13)
-            .padding(.trailing, 15)
-            .padding(.vertical, 12)
+            .padding(.leading, 13 * bScale)
+            .padding(.trailing, 15 * bScale)
+            .padding(.vertical, 12 * bScale)
             .frame(width: cardWidth, alignment: .leading)
             .background(
                 ZStack {
@@ -921,6 +930,59 @@ struct ContentView: View {
         .accessibilityLabel(label)
     }
 
+    /// 宽屏居中布局的右侧信息栏（0.2.0(7)）：利用右侧空白显示必要常驻信息。
+    private func infoRail(size: CGSize) -> some View {
+        let items: [(String, String, String)] = [
+            ("音源", viewModel.isUsingXboxAudio ? "Xbox 串流" : "麦克风",
+             viewModel.isUsingXboxAudio ? "waveform" : "mic.fill"),
+            ("状态", statusDotLabel, "radiowaves.left.and.right"),
+            ("电台", displayStationZH ?? displayStationEN ?? "尚未识别", "radio")
+        ]
+        return VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: item.2).font(.caption2.weight(.bold))
+                        Text(item.0).font(.caption2.weight(.bold))
+                    }
+                    .foregroundColor(foreground.opacity(0.62))
+                    Text(item.1)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(foreground)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            if let title = viewModel.contentTitle, !title.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "music.note").font(.caption2.weight(.bold))
+                        Text("当前").font(.caption2.weight(.bold))
+                    }
+                    .foregroundColor(foreground.opacity(0.62))
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(foreground)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(13)
+        .frame(width: 178, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                    .strokeBorder(chipStroke, lineWidth: 1)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .padding(.trailing, 20)
+        .padding(.vertical, 96)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
     private func bottomRightControl(size: CGSize) -> some View {
         VStack {
             Spacer()
@@ -930,7 +992,7 @@ struct ContentView: View {
                     handleStartAction()
                 } label: {
                     Label(bottomStartTitle,
-                          systemImage: viewModel.isRecognizing ? "pause.fill" : bottomStartIcon)
+                          systemImage: bottomStartIcon)
                         .font(.subheadline.weight(.bold))
                         // 开始态（7）：主题色渐变 + 白字，与菜单内开始按钮一致；
                         // 暂停态保留半透明胶囊，不抢字幕。
@@ -987,8 +1049,7 @@ struct ContentView: View {
         if compact {
             // 小窗横排台标：logo 左、台名/标签右，不占字幕高度。
             HStack(alignment: .center, spacing: 14) {
-                StationBadge(theme: stationTheme,
-                             isActive: viewModel.isRecognizing, size: logoSize)
+                stationMark(size: logoSize)
                     .id(viewModel.stationName ?? "none")
                 VStack(alignment: .leading, spacing: 5) {
                     Text(displayStationZH
@@ -1018,11 +1079,30 @@ struct ContentView: View {
         }
     }
 
+    /// 0.2.0(7) 统一空态视觉：尚未识别到电台时用与待机页同一枚 R★ 霓虹标志代替「FM」占位图，
+    /// 待机与识别中两套图统一（识别中只多下方电平波形）。
+    @ViewBuilder
+    private func stationMark(size: CGFloat) -> some View {
+        let noStation = displayStationZH == nil && displayStationEN == nil
+        if noStation, let rLogo = UIImage(named: "idle-rockstar-logo") {
+            Image(uiImage: rLogo)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .shadow(color: Color(red: 1.0, green: 0.36, blue: 0.72).opacity(0.42),
+                        radius: 22, y: 5)
+                .accessibilityLabel("Rockstar Games")
+        } else {
+            StationBadge(theme: stationTheme, isActive: viewModel.isRecognizing, size: size)
+        }
+    }
+
     /// 主布局：图标居中，电台名在图标正下方居中（中文一行、英文一行），
     /// 标签行同轴居中（0.1.11）。
     private func stationPanelVertical(logoSize: CGFloat) -> some View {
         VStack(alignment: .center, spacing: 18) {
-            StationBadge(theme: stationTheme, isActive: viewModel.isRecognizing, size: logoSize)
+            stationMark(size: logoSize)
                 .id(viewModel.stationName ?? "none")
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
 
@@ -1262,7 +1342,6 @@ struct ContentView: View {
     private func secondaryMenu(size: CGSize) -> some View {
         let compact = size.width < 760
         return VStack(spacing: compact ? 12 : 14) {
-            filterRow
             audioSourceControl(compact: compact)
             if compact {
                 // 小窗堆叠：每行只放得下的内容，按钮不挤出屏幕。
@@ -1314,56 +1393,6 @@ struct ContentView: View {
         .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
     }
 
-    /// 识别源 + 频道筛选快捷菜单（默认全部/全部频道）。
-    private var filterRow: some View {
-        HStack(spacing: 10) {
-            Menu {
-                Picker("识别源", selection: $settings.recognitionSource) {
-                    ForEach(RecognitionSource.allCases) { source in
-                        Text(source.displayName).tag(source)
-                    }
-                }
-            } label: {
-                filterChip(icon: "antenna.radiowaves.left.and.right",
-                           text: settings.recognitionSource.displayName)
-            }
-            Menu {
-                Picker("频道筛选", selection: $settings.stationFilterEN) {
-                    Text("全部频道").tag(String?.none)
-                    ForEach(StationNames.filterableStations, id: \.self) { station in
-                        Text(StationNames.chineseName(for: station)
-                             .map { "\($0)（\(station)）" } ?? station)
-                            .tag(String?.some(station))
-                    }
-                }
-            } label: {
-                filterChip(
-                    icon: "line.3.horizontal.decrease.circle",
-                    text: settings.stationFilterEN.map {
-                        StationNames.chineseName(for: $0) ?? $0
-                    } ?? "全部频道")
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func filterChip(icon: String, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-            Text(text).lineLimit(1)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption2.weight(.bold))
-                .opacity(0.7)
-        }
-        .font(.subheadline.weight(.semibold))
-        .foregroundColor(foreground)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Capsule().fill(chipFill)
-            .overlay(Capsule().strokeBorder(
-                chipStroke, lineWidth: 1)))
-    }
-
     // MARK: - 0.2.0(5) 显式音源选择 / 一键连接 / 掉线恢复
 
     private var isXboxStartMode: Bool { settings.audioInputChoice == .xboxStream }
@@ -1381,13 +1410,13 @@ struct ContentView: View {
     }
 
     private var bottomStartTitle: String {
-        if viewModel.isRecognizing { return "暂停" }
+        if viewModel.isRecognizing { return "停止识别" }
         if isXboxStartMode && !xbox.isStreaming { return "连接 Xbox" }
         return "开始"
     }
 
     private var bottomStartIcon: String {
-        if viewModel.isRecognizing { return "pause.fill" }
+        if viewModel.isRecognizing { return "stop.fill" }
         if isXboxStartMode { return xbox.isStreaming ? "waveform" : "antenna.radiowaves.left.and.right" }
         return "play.fill"
     }
@@ -1445,30 +1474,6 @@ struct ContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .disabled(viewModel.isRecognizing || viewModel.isPreparing)
-    }
-
-    /// 识别中常驻音源提示（左下）。
-    private func activeSourceBadge(size: CGSize) -> some View {
-        VStack {
-            Spacer()
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: viewModel.isUsingXboxAudio ? "waveform" : "mic.fill")
-                    Text(viewModel.isUsingXboxAudio ? "音源：Xbox 串流 · 实验性" : "音源：麦克风")
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundColor(foreground)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(.ultraThinMaterial)
-                    .overlay(Capsule().strokeBorder(chipStroke, lineWidth: 1)))
-                Spacer()
-            }
-            .padding(.leading, size.width < 560 ? 16 : 36)
-            .padding(.bottom, 28)
-        }
-        .allowsHitTesting(false)
-        .accessibilityLabel(viewModel.isUsingXboxAudio ? "当前音源：Xbox 串流" : "当前音源：麦克风")
     }
 
     /// Xbox 串流掉线提示卡：不静默回退，给重连 / 切回麦克风两个明确按钮。
@@ -2098,11 +2103,24 @@ private struct SubtitlePanelView: View, Equatable {
         let showCountdown = isRecognizing && !instrumentalTrack
             && (preludeCountdown ?? 0) > 0
         VStack(alignment: alignment, spacing: 12) {
-            Image(systemName: isRecognizing
-                  ? (instrumentalTrack ? "music.note" : (showCountdown ? "hourglass" : "ear"))
-                  : "radio")
-                .font(.system(size: compactHeight ? 32 : 44, weight: .light))
-                .foregroundColor(foreground.opacity(0.9))
+            if let art = UIImage(named: "idle-gta6-logo") {
+                // 0.2.0(7)：空态与待机页共用 GTA VI 官方主视觉，不再用耳朵/radio 图标。
+                Image(uiImage: art)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(maxWidth: compactHeight ? 140 : 210,
+                           maxHeight: compactHeight ? 78 : 120)
+                    .shadow(color: Color(red: 0.86, green: 0.30, blue: 0.72).opacity(0.35),
+                            radius: 20)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: isRecognizing
+                      ? (instrumentalTrack ? "music.note" : (showCountdown ? "hourglass" : "ear"))
+                      : "radio")
+                    .font(.system(size: compactHeight ? 32 : 44, weight: .light))
+                    .foregroundColor(foreground.opacity(0.9))
+            }
             if isRecognizing {
                 inputWaveform
             }

@@ -291,6 +291,9 @@ final class AppSettings: ObservableObject {
         static let npcOverlayEnabled = "settings.npcOverlayEnabled"
         // 0.2.0(5) 音频输入源显式选择：麦克风（默认）/ Xbox 串流（实验性），记住上次选择。
         static let audioInputChoice = "settings.audioInputChoice"
+        // 0.2.0(7) NPC 路人浮层可调：字体大小倍率与方块（气泡）大小倍率。
+        static let npcOverlayFontScale = "settings.npcOverlayFontScale"
+        static let npcOverlayBoxScale = "settings.npcOverlayBoxScale"
     }
 
     /// 字幕字号（英文行基准，中文行按比例缩放）。范围见 fontSizeRange。
@@ -410,6 +413,16 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(audioInputChoice.rawValue, forKey: Keys.audioInputChoice) }
     }
 
+    /// 0.2.0(7) NPC 路人对话浮层字体倍率（默认 1.0，0.8–1.8）；只影响 NPC 浮层。
+    @Published var npcOverlayFontScale: Double {
+        didSet { UserDefaults.standard.set(npcOverlayFontScale, forKey: Keys.npcOverlayFontScale) }
+    }
+
+    /// 0.2.0(7) NPC 路人对话浮层方块（气泡）倍率（默认 1.0，0.8–1.5）；只影响 NPC 浮层。
+    @Published var npcOverlayBoxScale: Double {
+        didSet { UserDefaults.standard.set(npcOverlayBoxScale, forKey: Keys.npcOverlayBoxScale) }
+    }
+
     /// 当前参数是否与某一档预设完全一致；否则为手动微调。
     var matchingPreset: RecognitionSensitivityPreset? {
         RecognitionSensitivityPreset.allCases.first {
@@ -465,5 +478,7 @@ final class AppSettings: ObservableObject {
         npcOverlayEnabled = defaults.object(forKey: Keys.npcOverlayEnabled) as? Bool ?? false
         audioInputChoice = AudioInputChoice(
             rawValue: defaults.string(forKey: Keys.audioInputChoice) ?? "") ?? .microphone
+        npcOverlayFontScale = defaults.object(forKey: Keys.npcOverlayFontScale) as? Double ?? 1.0
+        npcOverlayBoxScale = defaults.object(forKey: Keys.npcOverlayBoxScale) as? Double ?? 1.0
     }
 }

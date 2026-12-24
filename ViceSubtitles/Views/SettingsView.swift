@@ -205,6 +205,29 @@ struct SettingsView: View {
 
             Section("NPC 路人对话浮层（0.1.25）") {
                 Toggle("显示 NPC 路人对话浮层（压在主字幕上方）", isOn: $settings.npcOverlayEnabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("NPC 浮层字体大小")
+                        Spacer()
+                        Text(String(format: "%.2f×", settings.npcOverlayFontScale))
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: $settings.npcOverlayFontScale, in: 0.8...1.8, step: 0.05)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("NPC 浮层方块大小")
+                        Spacer()
+                        Text(String(format: "%.2f×", settings.npcOverlayBoxScale))
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(value: $settings.npcOverlayBoxScale, in: 0.8...1.5, step: 0.05)
+                }
+                Text("两项只影响 NPC 路人浮层（字体与气泡宽度/内边距），不影响主字幕字号。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
                 Text("NPC 走独立浮层（显示在主字幕上方、顶部居中），不替换电台/歌曲/警用主字幕；不做 TTS 朗读。对话上下文 conversations.bin（GSCNV1）已随 App 内置，开启即可显示路人短句；电视对白/环境短句较多时可按需关闭。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
