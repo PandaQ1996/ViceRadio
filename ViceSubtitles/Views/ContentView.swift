@@ -97,7 +97,7 @@ struct ContentView: View {
     /// 当前背景是否浅底（方案 2 图标底色含白/黄/橙）：决定正文深浅字。
     private var isLightBackground: Bool {
         if focusMode { return false }
-        if showIdleArtwork { return false }
+        if showStandbyArtwork { return false }
         switch settings.backgroundMode {
         case .station: return stationTheme.isLightBackground
         case .preset: return false
@@ -192,6 +192,22 @@ struct ContentView: View {
                 || UIImage(named: "idle-gta6-logo") != nil)
     }
 
+    /// 0.2.1（0.2.0(8) 验收第 5 条）：识别中但还没认出电台 / 歌曲 / 字幕的等待态，
+    /// 沿用待机页同一套 R★ + GTA6 主视觉与落日霓虹背景，麦克风等待界面不再跳回旧风格。
+    private var isWaitingForFirstResult: Bool {
+        guard viewModel.isRecognizing, !focusMode,
+              settings.backgroundMode == .station else { return false }
+        guard UIImage(named: "idle-rockstar-logo") != nil
+                || UIImage(named: "idle-gta6-logo") != nil else { return false }
+        return displayStationZH == nil && displayStationEN == nil
+            && viewModel.currentLine == nil && preludeSongTitle == nil
+    }
+
+    /// 待机页与识别等待态共用（决定落日背景、布局与浅底判定）。
+    private var showStandbyArtwork: Bool {
+        showIdleArtwork || isWaitingForFirstResult
+    }
+
     private func scheduleAutoChromeFade() {
         autoChromeWorkItem?.cancel()
         guard !focusMode, viewModel.isRecognizing, settings.autoImmersive else { return }
@@ -249,7 +265,7 @@ struct ContentView: View {
                 ZStack {
                     immersiveBackground
                     Group {
-                        if showIdleArtwork {
+                        if showStandbyArtwork {
                             idleStandbyLayout(size: size)
                         } else if useSplitLayout {
                             landscapeLayout(size: size)
@@ -257,12 +273,14 @@ struct ContentView: View {
                             portraitLayout(size: size)
                         }
                     }
-                    .animation(.easeInOut(duration: 0.45), value: showIdleArtwork)
+                    .animation(.easeInOut(duration: 0.45), value: showStandbyArtwork)
                     .padding(.horizontal, windowClass(for: size) == .compact ? 18 : 36)
                     .padding(.top, windowClass(for: size) == .compact ? 64 : 72)
                     // 0.1.23 整体上移：底边多留 40pt，整块视觉重心上移约 20pt。
-                    .padding(.bottom, menuVisible ? (windowClass(for: size) == .compact ? 24 : 36)
-                                                 : (windowClass(for: size) == .compact ? 56 : 76))
+                    // 0.2.1：识别等待态沿用待机页占位，切换瞬间主视觉不跳动。
+                    .padding(.bottom, (menuVisible || isWaitingForFirstResult)
+                                 ? (windowClass(for: size) == .compact ? 24 : 36)
+                                 : (windowClass(for: size) == .compact ? 56 : 76))
                     .frame(width: size.width, height: size.height)
                     .animation(.easeInOut(duration: 0.3), value: windowClass(for: size) == .compact)
                     .animation(.easeInOut(duration: 0.3), value: useSplitLayout)
@@ -457,7 +475,7 @@ struct ContentView: View {
     ]
 
     private var immersiveBackground: some View {
-        let idleSunset = showIdleArtwork
+        let idleSunset = showStandbyArtwork
         return ImmersiveBackgroundView(colors: idleSunset ? Self.idleSunsetColors : backgroundColors,
                                        focusMode: focusMode,
                                        isLight: idleSunset ? false : isLightBackground)
@@ -637,18 +655,28 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.4), value: chromeVisible)
     }
 
-    /// 0.2.0(8) 顶栏品牌声波小图标（ViceFrequency 式）：五根高低错落的白色圆角竖条，
-    /// 无底座圆形、无外圈，紧跟白色粗体「Vice Radio」。
+    /// 0.2.1（0.2.0(8) 验收第 4 条）：顶栏品牌均衡器小图标——5 条底部平齐、顶部跳动的
+    /// 白色柱子，与 ViceFrequency 细线频谱区分；紧跟白色粗体「Vice Radio」。
     private func brandWaveformMark(compact: Bool) -> some View {
-        let bars: [CGFloat] = [7, 14, 10, 17, 8]
-        return HStack(alignment: .center, spacing: compact ? 2 : 2.4) {
-            ForEach(Array(bars.enumerated()), id: \.offset) { item in
-                Capsule()
-                    .fill(isLightBackground ? foreground : Color.white)
-                    .frame(width: compact ? 2.2 : 2.5, height: item.element)
+        let barWidth: CGFloat = compact ? 2.4 : 2.8
+        let spacing: CGFloat = compact ? 2.0 : 2.4
+        let maxHeight: CGFloat = compact ? 17 : 19
+        let phases: [Double] = [0.0, 1.3, 2.1, 0.7, 1.8]
+        let speeds: [Double] = [5.2, 4.4, 6.0, 4.8, 5.6]
+        return TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: spacing) {
+                ForEach(0..<5, id: \.self) { index in
+                    let wave = 0.5 + 0.5 * sin(t * speeds[index] + phases[index])
+                    let height = maxHeight * (0.30 + 0.70 * CGFloat(wave))
+                    RoundedRectangle(cornerRadius: barWidth / 2, style: .continuous)
+                        .fill(isLightBackground ? foreground : Color.white)
+                        .frame(width: barWidth, height: height)
+                }
             }
+            .frame(height: maxHeight, alignment: .bottom)
         }
-        .frame(height: compact ? 18 : 20)
+        .frame(height: maxHeight, alignment: .bottom)
         .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
         .accessibilityHidden(true)
     }
@@ -770,7 +798,7 @@ struct ContentView: View {
                     .accessibilityLabel("Grand Theft Auto VI")
             }
             VStack(spacing: landscape ? 9 : 5) {
-                Text("点按下方按钮开始识别")
+                Text(viewModel.isRecognizing ? "正在聆听外放声音…" : "点按下方按钮开始识别")
                     .font(.system(size: landscape ? 30 : (tight ? 16 : 22), weight: .bold))
                     .foregroundColor(.white)
                     .shadow(color: .black.opacity(0.5), radius: 8, y: 2)

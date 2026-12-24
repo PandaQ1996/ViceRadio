@@ -179,6 +179,18 @@ enum ResourcePackConfig {
         }
     }
 
+    /// 0.2.1：可接受的外部导入/续传完整包字节数。警用包按上游原始数据验收——
+    /// 上游原始版 2,011,477,971 B、GitHub packs-v1.2.0 1,957,398,727 B 与 App 重新打包的
+    /// packs-v1.2.0-tpl 1,967,568,815 B 都接受，最终由解压后的 police 库 + dct 模板内容校验兜底。
+    static let importableSizes: [ResourcePackKind: [Int64]] = [
+        .base: [150_161_943],
+        .police: [1_967_568_815, 2_011_477_971, 1_957_398_727],
+    ]
+
+    static func isAcceptedPackSize(_ size: Int64, for kind: ResourcePackKind) -> Bool {
+        (importableSizes[kind] ?? [expectedBytes(for: kind)]).contains(size)
+    }
+
     /// 旧版本下载文件字节数（packs-v1.0.0 / 0.1.18 的 packs-v1.2.0）：升级后残留的
     /// 旧 partial 不能给新包 Range 续传（旧 zip 前缀 + 新 zip 后缀 = 坏包），检测到即删重下。
     static let legacyBytes: [ResourcePackKind: [Int64]] = [
@@ -229,8 +241,18 @@ enum ResourcePackConfig {
         (installedManifest(at: root, lib: lib)?["tracks"] as? NSNumber)?.intValue
     }
 
+    /// 0.2.1：上游原始警用包（未重新打包）的轨数基线。导入上游原始警用包时只按内容
+    /// （police 库 + dct 模板文件齐全，见 extractAndVerify）与上游轨数校验，不再用自打包的
+    /// 字节数或 templates_tracks 全覆盖字段把它拦下。
+    static let upstreamPoliceMinTracks = 1_128_302
+
     /// 已安装版本是否与当前内置期望一致（tracks 指纹全匹配，且带新轨模板）。
     static func installedVersionMatches(at root: URL, kind: ResourcePackKind) -> Bool {
+        if kind == .police {
+            guard let man = installedManifest(at: root, lib: "police") else { return true }
+            guard let got = (man["tracks"] as? NSNumber)?.intValue else { return true }
+            return got >= upstreamPoliceMinTracks
+        }
         guard let reqs = requiredTrackCounts[kind] else { return true }
         for req in reqs {
             guard let man = installedManifest(at: root, lib: req.lib),
@@ -610,8 +632,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 setConsecutiveNotReadyLaunches(0, for: kind)
                 continue
             }
-            let completeOnDisk = partialBytes(for: kind)
-                == ResourcePackConfig.expectedBytes(for: kind)
+            let completeOnDisk = ResourcePackConfig.isAcceptedPackSize(
+                partialBytes(for: kind), for: kind)
             guard completeOnDisk || hadExtractionMarker[kind] == true else {
                 // 未下载/下载未完成是正常状态，不计数、不误报；
                 // 无完整文件也无标记时旧计数一并清掉（如已删包）。
@@ -738,6 +760,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
             ResourcePackConfig.expectedBytes(for: $0)
         })
         expectedSizes.formUnion(ResourcePackConfig.baseSubPacks.map(\.bytes))
+        for sizes in ResourcePackConfig.importableSizes.values {
+            expectedSizes.formUnion(sizes)
+        }
         let scanRoots: [(URL, Bool)] = [
             (fileManager.temporaryDirectory, false),
             (AppPaths.documentsDirectory
@@ -776,8 +801,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
             if case .failed = state(for: kind) { continue }
             if isReadyOnDisk(kind) {
                 setState(.ready, for: kind)
-            } else if partialBytes(for: kind)
-                        == ResourcePackConfig.expectedBytes(for: kind) {
+            } else if ResourcePackConfig.isAcceptedPackSize(
+                        partialBytes(for: kind), for: kind) {
                 // 完整文件在盘但还没解压：点继续直接进解压。
                 setState(.paused(progress: 1), for: kind)
             } else if partialBytes(for: kind) > 0 {
@@ -828,20 +853,22 @@ final class ResourcePackManager: NSObject, ObservableObject {
         bumpGeneration(for: kind)
 
         let expected = ResourcePackConfig.expectedBytes(for: kind)
+        // 0.2.1：已完整的外部导入包（含上游原始警用包，字节数可不同于自打包）直接校验解压，
+        // 不当作旧 partial 删除，也不重下。
+        if ResourcePackConfig.isAcceptedPackSize(partialBytes(for: kind), for: kind) {
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 已有完整包（\(partialBytes(for: kind)) 字节，接受上游/自打包口径），"
+                + "直接校验解压，不重新下载")
+            finalizeCompletedPartial(kind: kind, source: "手动继续")
+            return
+        }
         // 0.1.18 升级：盘上旧版（v1.0.0）下载文件不能给新包 Range 续传，删除重下。
         if let legacy = ResourcePackConfig.legacyBytes[kind],
-           partialBytes(for: kind) != expected,
            legacy.contains(partialBytes(for: kind)) {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 检测到旧版本下载文件（\(partialBytes(for: kind)) 字节），"
                 + "与新版 \(expected) 字节不符，删除重下")
             try? FileManager.default.removeItem(at: partialURL(for: kind))
-        }
-        if partialBytes(for: kind) == expected {
-            DiagnosticLog.shared.logPack(
-                "\(kind.displayName) 下载文件已完整，直接校验解压，不重新下载")
-            finalizeCompletedPartial(kind: kind, source: "手动继续")
-            return
         }
         // 空间预检：剩余下载字节 + 解压后文件同时在盘。
         // 已下字节以 partial 文件大小为准（续传不清零）。
@@ -941,9 +968,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
             let size = ((try? fileManager.attributesOfItem(atPath: url.path))?[.size]
                 as? NSNumber)?.int64Value ?? -1
             let kind: ResourcePackKind?
-            if size == ResourcePackConfig.expectedBytes(for: .police) {
+            if ResourcePackConfig.isAcceptedPackSize(size, for: .police) {
                 kind = .police
-            } else if size == ResourcePackConfig.expectedBytes(for: .base) {
+            } else if ResourcePackConfig.isAcceptedPackSize(size, for: .base) {
                 kind = .base
             } else {
                 kind = nil
@@ -1111,16 +1138,18 @@ final class ResourcePackManager: NSObject, ObservableObject {
         let fileManager = FileManager.default
         let sourceSize = ((try? fileManager.attributesOfItem(
             atPath: source.path))?[.size] as? NSNumber)?.int64Value ?? -1
+        let accepted = ResourcePackConfig.importableSizes[kind] ?? [expected]
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 导入源文件：\(source.lastPathComponent)，"
-            + "\(sourceSize) 字节（预期 \(expected)），"
+            + "\(sourceSize) 字节（预期 \(expected)，可接受 \(accepted)），"
             + "可读 \(fileManager.isReadableFile(atPath: source.path))")
-        guard sourceSize == expected else {
+        guard ResourcePackConfig.isAcceptedPackSize(sourceSize, for: kind) else {
+            let acceptedText = accepted.map(String.init).joined(separator: " / ")
             throw NSError(domain: "ViceRadio", code: 10, userInfo: [
                 NSLocalizedDescriptionKey:
-                    "文件大小不对（\(sourceSize)/\(expected) 字节），"
+                    "文件大小不对（\(sourceSize) 字节；可接受 \(acceptedText) 字节），"
                     + "可能选错了文件，或这个 zip 本身下载不完整。"
-                    + "\(kind == .police ? "警用包应选 police_pack.zip。" : "基础包应选 base_packs.zip。")"])
+                    + "\(kind == .police ? "警用包应选 police_pack.zip（上游原始版或 App 打包版均可）。" : "基础包应选 base_packs.zip。")"])
         }
         // asCopy 副本（tmp/Inbox 内）可直接移动成 staging，免二次复制，
         // 空间峰值少一份 zip；Documents 根目录用户文件只复制不移动。
@@ -1252,7 +1281,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 attributes: [.protectionKey: FileProtectionType.none])
         }
         let existing = partialBytes(for: kind)
-        guard existing < expected else {
+        guard !ResourcePackConfig.isAcceptedPackSize(existing, for: kind) else {
             finalizeCompletedPartial(kind: kind, source: "下载")
             return
         }
@@ -1577,7 +1606,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         let expected = ResourcePackConfig.expectedBytes(for: kind)
         DiagnosticLog.shared.logPack(
             "\(kind.displayName) 文件就绪 \(size) 字节（预期 \(expected)，来源：\(source)）")
-        guard size == expected else {
+        guard ResourcePackConfig.isAcceptedPackSize(size, for: kind) else {
             setState(.failed(message: source == "文件导入"
                 ? "导入文件不完整（\(size)/\(expected) 字节），请重新选择文件导入。"
                 : "下载不完整（\(size)/\(expected) 字节），请重试从断点续传。"),
@@ -2489,7 +2518,7 @@ extension ResourcePackManager: URLSessionDataDelegate {
         closePartialHandle(for: kind)
         let expected = ResourcePackConfig.expectedBytes(for: kind)
         let size = partialBytes(for: kind)
-        guard size == expected else {
+        guard ResourcePackConfig.isAcceptedPackSize(size, for: kind) else {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 下载结束但不完整：\(size)/\(expected) 字节，"
                 + "partial 保留可续传")
@@ -2524,6 +2553,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     private var task: URLSessionDataTask?
     private var handle: FileHandle?
     private var received: Int64 = 0
+    /// 0.2.1：服务器忽略 Range 返回 200 时，丢弃流开头已有的字节，保留 partial 续传。
+    private var skipBytes: Int64 = 0
     private var startedAt = Date()
     private var lastPublish = Date.distantPast
 
@@ -2570,6 +2601,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             return
         }
         received = existing
+        skipBytes = 0
         startedAt = Date()
         lastPublish = Date.distantPast
 
@@ -2631,13 +2663,19 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 200 {
-            // 服务器忽略 Range 从头返回：截断已写内容重写，避免 0..existing + 新包
-            // 拼接成坏文件。
-            try? handle?.truncate(atOffset: 0)
-            try? handle?.seek(toOffset: 0)
-            received = 0
+            if received > 0 {
+                // 0.2.1：服务器忽略 Range 从头返回（Gitee 常见）：不截断已有分片，
+                // 丢弃流开头已有的字节后接着写，切后台中断重试不再从头下载。
+                skipBytes = received
+            } else {
+                try? handle?.truncate(atOffset: 0)
+                try? handle?.seek(toOffset: 0)
+                received = 0
+                skipBytes = 0
+            }
             completionHandler(.allow)
         } else if status == 206 {
+            skipBytes = 0
             completionHandler(.allow)
         } else {
             completionHandler(.cancel)
@@ -2650,14 +2688,23 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         if isCancelled { return }
         guard let handle else { return }
+        var chunk = data
+        if skipBytes > 0 {
+            if Int64(chunk.count) <= skipBytes {
+                skipBytes -= Int64(chunk.count)
+                return
+            }
+            chunk = chunk.subdata(in: chunk.startIndex.advanced(by: Int(skipBytes))..<chunk.endIndex)
+            skipBytes = 0
+        }
         do {
-            try handle.write(contentsOf: data)
+            try handle.write(contentsOf: chunk)
         } catch {
             task?.cancel()
             finish(.failure(error))
             return
         }
-        received += Int64(data.count)
+        received += Int64(chunk.count)
         if received > pack.bytes {
             task?.cancel()
             finish(.failure(NSError(
@@ -2685,7 +2732,15 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         }
         if let error {
             let ns = error as NSError
-            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return }
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled {
+                // 0.2.1：非用户暂停的系统取消（切后台挂起/网络切换）不能静默吞掉，
+                // 按失败收尾并保留 partial，用户点重试从已下字节续传。
+                finish(.failure(NSError(
+                    domain: "ViceRadio.PackDownload", code: NSURLErrorCancelled, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "\(pack.displayName) 下载被系统中断（已下 \(received)/\(pack.bytes) 字节），点重试接着下"])))
+                return
+            }
             finish(.failure(error))
             return
         }

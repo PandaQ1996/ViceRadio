@@ -58,15 +58,15 @@ targets:
     info:
       path: ViceSubtitles/Info.plist
       properties:
-        CFBundleDisplayName: Vice Video
-        CFBundleName: Vice Video
-        # P0 测试包：0.2.0(8)，单独测试 Release 资产交付，不占 0.1.25(26) 正式版本号。
-        CFBundleShortVersionString: "0.2.0"
-        CFBundleVersion: "8"
+        CFBundleDisplayName: Vice Radio
+        CFBundleName: Vice Radio
+        # 0.2.1：版本号不带括号构建号（0.2.0(8) 验收第 6 条）；CFBundleVersion 仍保留数字供系统升级判断。
+        CFBundleShortVersionString: "0.2.1"
+        CFBundleVersion: "9"
         # 麦克风用途说明（中文，系统权限弹窗展示）
-        NSMicrophoneUsageDescription: Vice Video 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
+        NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # P0 实验分支：Xbox 串流（xHome）需访问本地网络连接同局域网主机（仅「设置 → Xbox 串流」内使用）。
-        NSLocalNetworkUsageDescription: Vice Video 的实验性 Xbox 串流功能需要访问本地网络，以连接同一局域网内的 Xbox 主机并获取串流音频（仅本机识别，不上传）。
+        NSLocalNetworkUsageDescription: Vice Radio 的实验性 Xbox 串流功能需要访问本地网络，以连接同一局域网内的 Xbox 主机并获取串流音频（仅本机识别，不上传）。
         # 后台音频：切到后台/锁屏时继续采集麦克风识别
         UIBackgroundModes:
           - audio
@@ -83,7 +83,7 @@ targets:
         UIRequiresFullScreen: false
         # 文件导入相关（0.1.8 起）：
         # - UIFileSharingEnabled：本 App 的 Documents 出现在「文件」App
-        #   （我的 iPad > Vice Video），用户可把 zip 直接拷进去，资源包页
+        #   （我的 iPad > Vice Radio），用户可把 zip 直接拷进去，资源包页
         #   会自动识别导入（不依赖系统文件选择器，作为选择器的兜底通道）。
         # - LSSupportsOpeningDocumentsInPlace：本 App 支持原地打开外部文稿，
         #   是 open-in-place 模式的前提声明（此前缺失）。
@@ -92,10 +92,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pandaq.vicesubtitles
-        # 用户可见名称由 CFBundleDisplayName / CFBundleName 统一为 Vice Video；
+        # 用户可见名称由 CFBundleDisplayName / CFBundleName 统一为 Vice Radio；
         # PRODUCT_NAME 暂保持 ViceSubtitles（改它会动到 workflow 的 .app 路径与
         # 产物名，fine-grained PAT 无 Workflows 权限推不上去），IPA 资产在
-        # 发布时重命名为 ViceVideo-unsigned-*.ipa。
+        # 发布时重命名为 ViceRadio-unsigned-*.ipa。
         PRODUCT_NAME: ViceSubtitles
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

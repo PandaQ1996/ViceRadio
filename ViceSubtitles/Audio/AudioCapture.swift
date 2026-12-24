@@ -64,7 +64,7 @@ enum AudioCaptureError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .microphonePermissionDenied:
-            return "麦克风权限被拒绝，请在系统设置中允许 Vice Video 使用麦克风。"
+            return "麦克风权限被拒绝，请在系统设置中允许 Vice Radio 使用麦克风。"
         case .noInputFormat:
             return "无法获取麦克风输入格式（设备无可用输入？）。"
         case .converterCreationFailed:

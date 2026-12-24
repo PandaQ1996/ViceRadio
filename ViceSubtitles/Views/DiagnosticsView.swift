@@ -305,7 +305,7 @@ struct FeedbackFlowView: View {
             if let body = mailBody {
                 MailComposerView(
                     recipients: ["deanpan@muse.ai", "pandaq@muse.ai"],
-                    subject: "Vice Video 问题反馈",
+                    subject: "Vice Radio 问题反馈",
                     body: body,
                     attachmentURL: log.exportFileURL(),
                     onFinish: { dismiss() })
