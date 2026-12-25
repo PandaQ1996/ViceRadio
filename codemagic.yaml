@@ -1,0 +1,99 @@
+# ViceSubtitles Codemagic 构建配置（未签名 IPA）
+#
+# 用途：GitHub Actions macOS 构建机容量不足时的备用/主用 CI。
+# 与 .github/workflows/build-ipa.yml 等价：
+#   1. XcodeGen 从 project.yml 生成工程（.xcodeproj 不入库）
+#   2. xcodebuild Release / iphoneos / 关闭签名，构建前由 project.yml 的
+#      preBuildScript 自动运行 scripts/run_critical_tests.sh 关键路径自动化测试
+#   3. 产出 ViceSubtitles-unsigned.ipa 作为构建 artifact
+#
+# 说明：
+# - 仅手动触发：Codemagic 控制台选择分支后点 Start new build。
+#   注意本配置不绑定 push/PR 自动触发事件。
+# - 仓库默认分支显示为 main，触发时务必选择 master 分支，避免构建错版本。
+# - 产物未签名，需用 TrollStore（巨魔）或 Sideloadly 自行签名安装。
+
+workflows:
+  ios-unsigned-ipa:
+    name: ViceSubtitles unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      # project.yml 的 deployment target 为 iOS 16.0，Xcode 15+ 均可编译。
+    triggering:
+      # 空事件列表 = 不随 push / PR / tag 自动触发，只允许手动构建。
+      events: []
+    scripts:
+      - name: Show Xcode version
+        script: |
+          set -e
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        script: |
+          set -e
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project, run tests and build unsigned IPA
+        script: |
+          set -euo pipefail
+          if [ -f "project.yml" ]; then
+            DIR="."
+          elif [ -f "app/project.yml" ]; then
+            DIR="app"
+          else
+            echo "project.yml not found at repo root or app/" >&2
+            exit 1
+          fi
+          cd "$DIR"
+          xcodegen generate --spec project.yml
+          ls -la
+
+          # 构建前自动执行 scripts/run_critical_tests.sh（project.yml preBuildScript）
+          set -o pipefail
+          xcodebuild \
+            -project ViceSubtitles.xcodeproj \
+            -scheme ViceSubtitles \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/ViceSubtitles.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ViceSubtitles.app not found at $APP_PATH" >&2
+            find build -name "*.app" -maxdepth 6 || true
+            exit 1
+          fi
+
+          echo "== App bundle =="
+          ls -la "$APP_PATH"
+          echo "== Version =="
+          plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist" || true
+          plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist" || true
+          echo "== MinimumOSVersion =="
+          plutil -extract MinimumOSVersion raw "$APP_PATH/Info.plist" || true
+
+          rm -rf Payload ViceSubtitles-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload ViceSubtitles-unsigned.ipa
+
+          echo "== IPA =="
+          ls -lh ViceSubtitles-unsigned.ipa
+          unzip -l ViceSubtitles-unsigned.ipa | head -50
+
+          # 统一放到仓库根目录，供 artifact 收集
+          if [ "$DIR" != "." ]; then
+            mv ViceSubtitles-unsigned.ipa ../ViceSubtitles-unsigned.ipa
+          fi
+    artifacts:
+      - ViceSubtitles-unsigned.ipa

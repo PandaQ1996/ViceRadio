@@ -1,10 +1,12 @@
 import Foundation
 import CryptoKit
 
-// 0.2.5 关键路径自动化测试（无 XCTest / 无模拟器依赖，macOS runner 上直接编译运行）。
+// 0.2.6 关键路径自动化测试（无 XCTest / 无模拟器依赖，macOS runner 上直接编译运行）。
 // 覆盖：默认识别引擎、资源包下载续传/校验与熄屏切后台恢复重试、警用包/基础包目录替换回滚、
-// manifest 验签与防降级、启动与手动更新检查、菜单栏完整与 Xbox 入口不裁切、NPC 浮层默认开、
-// 版本号与 project.yml/README 一致。由 scripts/run_critical_tests.sh 在每次构建（含 CI 发版构建）前自动执行。
+// manifest 验签与防降级、启动与手动更新检查、菜单栏完整与 Xbox 入口不裁切、NPC 默认开、
+// 显示优先级三路状态机（确认升级 / 句间抢占 / 保持 / 最短显示 / 过期 / 叠加条提前退 / 排序）、
+// 叠加条版式规格、说话人标签与稳定配色、版本号与 project.yml/README 一致。
+// 由 scripts/run_critical_tests.sh 在每次构建（含 CI 发版构建）前自动执行。
 
 var passed = 0
 var failed = 0
@@ -456,7 +458,378 @@ do {
                "后台续传场景：前台失败自动降级到丢前缀续写")
 }
 
-// MARK: - 9. 0.2.5：版本号与 Release 一致，且更新提示能查到新版
+// MARK: - 10. 0.2.6：显示优先级三路状态机
+
+// 10.1 排序编码/解析/预设
+checkEqual(DisplayPriorityOrder.parse(nil), [.radio, .police, .npc],
+           "显示排序：未保存时为默认 电台 > 警用 > 路人")
+checkEqual(DisplayPriorityOrder.parse(""), [.radio, .police, .npc], "显示排序：空串回落默认")
+checkEqual(DisplayPriorityOrder.parse("garbage"), [.radio, .police, .npc], "显示排序：非法串回落默认")
+checkEqual(DisplayPriorityOrder.parse("police,radio,npc"), [.police, .radio, .npc],
+           "显示排序：解析警察优先")
+checkEqual(DisplayPriorityOrder.parse("npc"), [.npc, .radio, .police],
+           "显示排序：缺项按枚举顺序补齐（路人在前）")
+checkEqual(DisplayPriorityOrder.parse("radio,radio,police"), [.radio, .police, .npc],
+           "显示排序：重复项去重并补齐")
+checkEqual(DisplayPriorityOrder.parse("npc,police,radio,radio"), [.npc, .police, .radio],
+           "显示排序：多余项截断到 3 路")
+checkEqual(DisplayPriorityOrder.encode([.police, .npc, .radio]), "police,npc,radio",
+           "显示排序：编码为逗号串")
+checkEqual(DisplayPriorityOrder.parse(DisplayPriorityOrder.encode([.npc, .radio, .police])),
+           [.npc, .radio, .police], "显示排序：编码后解析可往返")
+checkEqual(DisplayPriorityOrder.normalized([.npc, .npc]), [.npc, .radio, .police],
+           "显示排序：归一化去重补齐")
+checkEqual(DisplayPriorityOrder.preset(for: [.radio, .police, .npc]) ?? .npcFirst, .standard,
+           "显示排序：默认顺序对应默认预设")
+checkEqual(DisplayPriorityOrder.preset(for: [.police, .radio, .npc]) ?? .standard, .policeFirst,
+           "显示排序：警用在前对应警察优先预设")
+checkEqual(DisplayPriorityOrder.preset(for: [.npc, .radio, .police]) ?? .standard, .npcFirst,
+           "显示排序：路人在前对应路人优先预设")
+check(DisplayPriorityOrder.preset(for: [.radio, .npc, .police]) == nil,
+      "显示排序：非预设排列识别为自定义")
+checkEqual(DisplayPriorityPreset.allCases.count, 3, "显示排序：共 3 个预设")
+for preset in DisplayPriorityPreset.allCases {
+    checkEqual(Set(preset.order), Set(DisplayTrack.allCases),
+               "显示排序：预设 \(preset.rawValue) 恰好包含三路且不重复")
+}
+checkEqual(Set(DisplayPriorityPreset.allCases.map { $0.order }).count, 3,
+           "显示排序：三个预设顺序互不相同")
+
+let dpSuite = "vice.dp.tests.\(UUID().uuidString)"
+if let dpDefaults = UserDefaults(suiteName: dpSuite) {
+    DisplayPriorityOrder.save([.npc, .police, .radio], to: dpDefaults)
+    checkEqual(DisplayPriorityOrder.load(from: dpDefaults), [.npc, .police, .radio],
+               "显示排序：保存后可读回自定义顺序")
+    dpDefaults.set("bad,data", forKey: DisplayPriorityOrder.storageKey)
+    checkEqual(DisplayPriorityOrder.load(from: dpDefaults), [.radio, .police, .npc],
+               "显示排序：损坏存储回落默认")
+    dpDefaults.removePersistentDomain(forName: dpSuite)
+} else {
+    check(false, "显示排序：可创建测试 UserDefaults suite")
+}
+
+// 10.2 默认参数（与 design/display-priority-params.md 一致）
+let dpDefaultConfig = DisplayPriorityConfig.default
+checkEqual(dpDefaultConfig.radio.ttl, 2.5, "参数：电台 TTL=2.5s")
+checkEqual(dpDefaultConfig.radio.grace, 0.6, "参数：电台宽限=0.6s")
+checkEqual(dpDefaultConfig.radio.overlayLead, 0.8, "参数：电台叠加条提前退=0.8s")
+checkEqual(dpDefaultConfig.radio.hold, 1.5, "参数：电台句后保持=1.5s")
+checkEqual(dpDefaultConfig.radio.minDisplay, 1.2, "参数：电台最短显示=1.2s")
+checkEqual(dpDefaultConfig.police.ttl, 3.0, "参数：警用 TTL=3.0s")
+checkEqual(dpDefaultConfig.police.grace, 0.8, "参数：警用宽限=0.8s")
+checkEqual(dpDefaultConfig.police.overlayLead, 0.5, "参数：警用叠加条提前退=0.5s")
+checkEqual(dpDefaultConfig.police.hold, 1.8, "参数：警用句后保持=1.8s")
+checkEqual(dpDefaultConfig.police.minDisplay, 1.5, "参数：警用最短显示=1.5s")
+checkEqual(dpDefaultConfig.npc.ttl, 2.0, "参数：路人 TTL=2.0s")
+checkEqual(dpDefaultConfig.npc.grace, 0.5, "参数：路人宽限=0.5s")
+checkEqual(dpDefaultConfig.npc.overlayLead, 0.8, "参数：路人叠加条提前退=0.8s")
+checkEqual(dpDefaultConfig.npc.hold, 1.6, "参数：路人句后保持=1.6s")
+checkEqual(dpDefaultConfig.npc.minDisplay, 1.2, "参数：路人最短显示=1.2s")
+checkEqual(dpDefaultConfig.confirmFrames, 2, "参数：确认升级帧数=2 帧")
+checkEqual(dpDefaultConfig.confirmInterval, 0.5, "参数：确认升级间隔=0.5s")
+checkEqual(DisplayPrioritySettings.Field.allCases.count, 5, "参数：每路 5 个可调字段")
+
+// 10.3 参数持久化、钳制与恢复默认
+let dpSettingsSuite = "vice.dp.config.\(UUID().uuidString)"
+if let cfgDefaults = UserDefaults(suiteName: dpSettingsSuite) {
+    var cfg = DisplayPriorityConfig.default
+    cfg.police.ttl = 4.2
+    cfg.radio.hold = 2.0
+    cfg.npc.overlayLead = 1.0
+    cfg.confirmFrames = 3
+    cfg.confirmInterval = 0.8
+    DisplayPrioritySettings.save(cfg, to: cfgDefaults)
+    let loaded = DisplayPrioritySettings.load(from: cfgDefaults)
+    checkEqual(loaded.police.ttl, 4.2, "参数持久化：警用 TTL 可保存读回")
+    checkEqual(loaded.radio.hold, 2.0, "参数持久化：电台 hold 可保存读回")
+    checkEqual(loaded.npc.overlayLead, 1.0, "参数持久化：路人提前退可保存读回")
+    checkEqual(loaded.confirmFrames, 3, "参数持久化：确认帧数可保存读回")
+    checkEqual(loaded.confirmInterval, 0.8, "参数持久化：确认间隔可保存读回")
+    check(!DisplayPrioritySettings.isDefault(loaded), "参数持久化：修改后不再等于默认")
+    cfgDefaults.set(99.0, forKey: DisplayPrioritySettings.key(.radio, .ttl))
+    cfgDefaults.set(-5.0, forKey: DisplayPrioritySettings.key(.npc, .hold))
+    cfgDefaults.set(99, forKey: DisplayPrioritySettings.confirmFramesKey)
+    cfgDefaults.set(99.0, forKey: DisplayPrioritySettings.confirmIntervalKey)
+    let clamped = DisplayPrioritySettings.load(from: cfgDefaults)
+    checkEqual(clamped.radio.ttl, DisplayPrioritySettings.ttlRange.upperBound,
+               "参数持久化：超上限 TTL 被钳制")
+    checkEqual(clamped.npc.hold, DisplayPrioritySettings.holdRange.lowerBound,
+               "参数持久化：负 hold 被钳到下限")
+    checkEqual(clamped.confirmFrames, DisplayPrioritySettings.confirmFramesRange.upperBound,
+               "参数持久化：确认帧数被钳制")
+    checkEqual(clamped.confirmInterval, DisplayPrioritySettings.confirmIntervalRange.upperBound,
+               "参数持久化：确认间隔被钳制")
+    DisplayPrioritySettings.reset(to: cfgDefaults)
+    check(DisplayPrioritySettings.isDefault(DisplayPrioritySettings.load(from: cfgDefaults)),
+          "参数持久化：恢复默认后回到参数表默认值")
+    cfgDefaults.removePersistentDomain(forName: dpSettingsSuite)
+} else {
+    check(false, "参数持久化：可创建测试 UserDefaults suite")
+}
+
+// 10.4 状态机：确认升级 / 单帧预热 / 句间抢占 / 保持 / 最短显示 / 过期 / 叠加条
+do {
+    func event(_ track: DisplayTrack, _ lineID: Int64, offset: Double, time: TimeInterval,
+               start: Double = 0, end: Double? = 3) -> DisplayTrackEvent {
+        DisplayTrackEvent(track: track, lineID: lineID, cueStart: start,
+                          cueEnd: end, offset: offset, time: time)
+    }
+
+    // 首帧只上叠加条（待确认预热）
+    let a1 = DisplayPriorityArbiter()
+    a1.ingest(event(.radio, 1, offset: 0.2, time: 0))
+    let layout1 = a1.evaluate(now: 0.1)
+    check(layout1.main == nil, "确认升级：首帧命中不直接上主画面")
+    checkEqual(layout1.overlays, [.radio], "确认升级：首帧命中先上叠加条预热")
+    check(a1.isPendingOverlay(.radio, now: 0.1), "确认升级：首帧叠加条标记为待确认")
+    check(!a1.isConfirmed(.radio), "确认升级：首帧后该路未确认")
+    checkEqual(a1.evaluate(now: 0.1).active, [.radio], "确认升级：未确认但预览中的轨道算活跃")
+
+    // 连续 2 帧但间隔不足 0.5s 仍不确认
+    let a2 = DisplayPriorityArbiter()
+    a2.ingest(event(.radio, 1, offset: 0.2, time: 0))
+    a2.ingest(event(.radio, 1, offset: 0.3, time: 0.2))
+    check(a2.evaluate(now: 0.3).main == nil, "确认升级：2 帧间隔不足 0.5s 不升级主画面")
+    a2.ingest(event(.radio, 1, offset: 0.5, time: 0.7))
+    check(a2.evaluate(now: 0.7).main == .radio, "确认升级：间隔达 0.5s 后升级主画面")
+    check(a2.entry(for: .radio)?.hitCount == 3, "确认升级：累计命中帧数正确")
+    checkEqual(a2.evaluate(now: 0.7).overlays, [], "确认升级：升级主画面后退出叠加条")
+
+    // confirmFrames = 3 时 2 帧不确认
+    var threeFrame = DisplayPriorityConfig.default
+    threeFrame.confirmFrames = 3
+    let a3 = DisplayPriorityArbiter(config: threeFrame)
+    a3.ingest(event(.police, 7, offset: 0.2, time: 0))
+    a3.ingest(event(.police, 7, offset: 0.4, time: 0.6))
+    check(a3.evaluate(now: 0.6).main == nil, "确认升级：帧数不足 3 帧不确认")
+    a3.ingest(event(.police, 7, offset: 0.6, time: 0.9))
+    check(a3.evaluate(now: 0.9).main == .police, "确认升级：达到 3 帧且间隔足够后确认")
+
+    // 单帧误识别只闪叠加条，过期后再升起；期间不升级主画面
+    let a4 = DisplayPriorityArbiter()
+    a4.ingest(event(.npc, 21, offset: 0.2, time: 0, end: 2.0))
+    checkEqual(a4.evaluate(now: 0.3).overlays, [.npc], "单帧误识别：叠加条闪现")
+    let afterFlash = a4.evaluate(now: 0.3 + 0.3)
+    checkEqual(afterFlash.overlays, [], "单帧误识别：预热宽限期后叠加条退出")
+    let afterTTL = a4.evaluate(now: 0.3 + 2.1)
+    checkEqual(afterTTL.active, [], "单帧误识别：超过 TTL 后轨道彻底过期")
+    check(afterTTL.main == nil, "单帧误识别：全程未上主画面")
+
+    // 句末 + 宽限 + 保持：主画面在 hold 内保持，过 hold 退场
+    let a5 = DisplayPriorityArbiter()
+    a5.ingest(event(.radio, 1, offset: 0.2, time: 0))
+    a5.ingest(event(.radio, 1, offset: 0.5, time: 0.6))
+    check(a5.evaluate(now: 0.6).main == .radio, "句后保持：确认后为主画面")
+    a5.ingest(event(.radio, 1, offset: 3.5, time: 1.0)) // 3.5 <= 3+0.6 未过宽限
+    check(a5.entry(for: .radio)?.sentenceEndedAt == nil, "句后保持：offset 未超过 b+grace 不判句末")
+    a5.ingest(event(.radio, 1, offset: 3.7, time: 1.4)) // > 3.6 判句末
+    checkEqual(a5.entry(for: .radio)?.sentenceEndedAt ?? -1, 1.4, "句后保持：超过 b+grace 记录句末时刻")
+    check(a5.evaluate(now: 1.4 + 1.4).main == .radio, "句后保持：句末 hold 内仍保留主画面")
+    check(a5.evaluate(now: 1.4 + 1.6).main == nil, "句后保持：超过 hold 后主画面退场")
+
+    // 无真实结束时间：只能 TTL 兜底
+    let a6 = DisplayPriorityArbiter()
+    a6.ingest(event(.radio, 1, offset: 1.0, time: 0, end: nil))
+    a6.ingest(event(.radio, 1, offset: 1.3, time: 0.6, end: nil))
+    check(a6.evaluate(now: 0.7).main == .radio, "无结束时间：确认后为主画面")
+    check(a6.evaluate(now: 0.6 + 2.4).main == .radio, "无结束时间：TTL 内主画面保留")
+    let expired = a6.evaluate(now: 0.6 + 2.6)
+    check(expired.main == nil && expired.active.isEmpty, "无结束时间：超过 TTL 兜底退场")
+
+    // 叠加条比主画面提前退 0.8（电台处于叠加条时）
+    let a7 = DisplayPriorityArbiter(order: [.police, .radio, .npc])
+    a7.ingest(event(.police, 10, offset: 0.2, time: 0))
+    a7.ingest(event(.police, 10, offset: 0.5, time: 0.6))
+    a7.ingest(event(.radio, 11, offset: 0.2, time: 0))
+    a7.ingest(event(.radio, 11, offset: 0.5, time: 0.6))
+    let bothLayout = a7.evaluate(now: 0.7)
+    check(bothLayout.main == .police, "叠加条提前退：排序第一的警用为主画面")
+    checkEqual(bothLayout.overlays, [.radio], "叠加条提前退：电台排第二进叠加条")
+    a7.ingest(event(.radio, 11, offset: 3.7, time: 1.0)) // 电台句末 t=1.0
+    checkEqual(a7.evaluate(now: 1.0 + 0.6).overlays, [.radio], "叠加条提前退：提前退时刻前叠加条仍在")
+    checkEqual(a7.evaluate(now: 1.0 + 0.8).overlays, [], "叠加条提前退：提前退时刻后叠加条先退出")
+    check(a7.evaluate(now: 1.0 + 0.8).main == .police, "叠加条提前退：叠加条退出时主画面不受影响")
+
+    // 同路新句立刻顶旧句（不受最短显示约束）
+    let a8 = DisplayPriorityArbiter()
+    a8.ingest(event(.radio, 1, offset: 0.2, time: 0, start: 0, end: 3))
+    a8.ingest(event(.radio, 1, offset: 0.5, time: 0.6, start: 0, end: 3))
+    a8.ingest(event(.radio, 2, offset: 4.0, time: 0.8, start: 4, end: 7))
+    checkEqual(a8.entry(for: .radio)?.lineID ?? -1, 2, "同路新句：新句立刻顶旧句")
+    check(a8.entry(for: .radio)?.isConfirmed == true, "同路新句：同 burst 内新句沿用已确认状态")
+    let newLineLayout = a8.evaluate(now: 0.8)
+    check(newLineLayout.main == .radio, "同路新句：主画面不中断、直接显示新句")
+
+    // 抢占只在句间：排序更高的警用确认后，电台句中不被打断；电台句末 hold 后才换主画面
+    let a9 = DisplayPriorityArbiter(order: [.police, .radio, .npc])
+    a9.ingest(event(.radio, 1, offset: 0.2, time: 0, start: 0, end: 10))
+    a9.ingest(event(.radio, 1, offset: 0.5, time: 0.6, start: 0, end: 10))
+    check(a9.evaluate(now: 0.7).main == .radio, "句间抢占：电台先确认，成为主画面")
+    a9.ingest(event(.police, 5, offset: 0.2, time: 0.9))
+    a9.ingest(event(.police, 5, offset: 0.5, time: 1.6))
+    check(a9.evaluate(now: 1.7).main == .radio, "句间抢占：电台句中不被排序更高的警用打断")
+    checkEqual(a9.evaluate(now: 1.7).overlays, [.police], "句间抢占：等待中的警用进入叠加条")
+    a9.ingest(event(.radio, 1, offset: 10.8, time: 2.0, start: 0, end: 10)) // 电台句末 t=2.0
+    check(a9.evaluate(now: 2.5).main == .radio, "句间抢占：电台句末 hold 内仍不切")
+    a9.ingest(event(.police, 5, offset: 1.0, time: 2.6))
+    a9.ingest(event(.radio, 1, offset: 10.9, time: 3.0, start: 0, end: 10))
+    a9.ingest(event(.police, 5, offset: 1.4, time: 3.1))
+    let preempted = a9.evaluate(now: 3.6)
+    check(preempted.main == .police, "句间抢占：电台 hold 结束后由警用接管主画面")
+    checkEqual(preempted.overlays, [], "句间抢占：电台句末已过叠加条窗口，不再重复显示")
+
+    // 最短显示：主画面至少显示 minDisplay 才允许退场
+    var shortHold = DisplayPriorityConfig.default
+    shortHold.radio.hold = 0.5
+    shortHold.radio.minDisplay = 3.0
+    let a10 = DisplayPriorityArbiter(config: shortHold)
+    a10.ingest(event(.radio, 1, offset: 0.2, time: 0, start: 0, end: 3))
+    a10.ingest(event(.radio, 1, offset: 0.5, time: 0.6, start: 0, end: 3))
+    check(a10.evaluate(now: 0.7).main == .radio, "最短显示：确认后先成为主画面")
+    a10.ingest(event(.radio, 1, offset: 3.7, time: 1.0, start: 0, end: 3)) // 句末 t=1.0
+    check(a10.evaluate(now: 1.7).main == .radio, "最短显示：超过 hold 但未到最短显示仍保留")
+    check(a10.evaluate(now: 0.7 + 3.0 - 0.1).main == .radio, "最短显示：未到 minDisplay 不切走")
+    check(a10.evaluate(now: 0.7 + 3.1).main == nil, "最短显示：达到 minDisplay 后才允许退场")
+
+    // 过期退场同样受最短显示约束（TTL 早于 minDisplay 时）
+    var longMin = DisplayPriorityConfig.default
+    longMin.npc.minDisplay = 4.0
+    let a11 = DisplayPriorityArbiter(order: [.npc, .radio, .police], config: longMin)
+    a11.ingest(event(.npc, 3, offset: 0.2, time: 0))
+    a11.ingest(event(.npc, 3, offset: 0.5, time: 0.6))
+    check(a11.evaluate(now: 0.7).main == .npc, "过期退场：路人确认后为主画面")
+    check(a11.evaluate(now: 0.6 + 3.0).main == .npc, "过期退场：TTL 已过但最短显示未到仍保留")
+    check(a11.evaluate(now: 0.6 + 4.1).main == nil, "过期退场：最短显示到期后主画面退场")
+
+    // 三路同时活跃：主画面 + 最多 2 条叠加条，排序只决定显示
+    let a12 = DisplayPriorityArbiter()
+    for t in [0.0, 0.6] {
+        a12.ingest(event(.radio, 1, offset: 0.2 + t * 0.1, time: t, start: 0, end: 100))
+        a12.ingest(event(.police, 2, offset: 0.2 + t * 0.1, time: t, start: 0, end: 100))
+        a12.ingest(event(.npc, 3, offset: 0.2 + t * 0.1, time: t, start: 0, end: 100))
+    }
+    let three = a12.evaluate(now: 0.7)
+    check(three.main == .radio, "三路活跃：默认排序电台为主画面")
+    checkEqual(three.overlays, [.police, .npc], "三路活跃：其余两路按排序进叠加条")
+    checkEqual(three.active, [.radio, .police, .npc], "三路活跃：三路都在活跃列表、不因排后停止识别")
+    checkEqual(three.overlays.count, 2, "三路活跃：叠加条最多 2 条")
+
+    // 三路活跃 + 排序变化：主画面与叠加条按新排序重排
+    let a13 = DisplayPriorityArbiter(order: [.npc, .radio, .police])
+    for t in [0.0, 0.6] {
+        a13.ingest(event(.radio, 1, offset: 0.2 + t * 0.1, time: t, start: 0, end: 100))
+        a13.ingest(event(.police, 2, offset: 0.2 + t * 0.1, time: t, start: 0, end: 100))
+        a13.ingest(event(.npc, 3, offset: 0.2 + t * 0.1, time: t, start: 0, end: 100))
+    }
+    let npcFirst = a13.evaluate(now: 0.7)
+    check(npcFirst.main == .npc, "排序重排：路人优先时路人为主画面")
+    checkEqual(npcFirst.overlays, [.radio, .police], "排序重排：叠加条按新排序排列")
+    a13.order = [.police, .radio, .npc]
+    let afterReorder = a13.evaluate(now: 0.8)
+    check(afterReorder.main == .npc, "排序重排：句中不立刻抢走主画面")
+    checkEqual(afterReorder.overlays, [.police, .radio], "排序重排：叠加条顺序即时跟随新排序")
+
+    // 主画面过期后由次优先级已确认轨道接管；多路人排队
+    let a14 = DisplayPriorityArbiter()
+    for t in [0.0, 0.6] {
+        a14.ingest(event(.radio, 1, offset: 0.2, time: t, start: 0, end: 100))
+        a14.ingest(event(.police, 2, offset: 0.2, time: t, start: 0, end: 100))
+        a14.ingest(event(.npc, 3, offset: 0.2, time: t, start: 0, end: 100))
+    }
+    let beforeExpire = a14.evaluate(now: 0.7)
+    check(beforeExpire.main == .radio, "过期接管：电台先为主画面")
+    for t in [2.8, 3.0] {
+        a14.ingest(event(.police, 2, offset: 1.0 + t * 0.1, time: t, start: 0, end: 100))
+        a14.ingest(event(.npc, 3, offset: 1.0 + t * 0.1, time: t, start: 0, end: 100))
+    }
+    let takenOver = a14.evaluate(now: 3.2) // 电台最后命中 0.6 → TTL 2.5 → 3.1 过期
+    check(takenOver.main == .police, "过期接管：电台过期后由警用接管主画面")
+    checkEqual(takenOver.overlays, [.npc], "过期接管：路人仍留在叠加条")
+    check(takenOver.active.contains(.npc), "过期接管：排队中的路人保持活跃")
+
+    // 未确认轨道绝不能成为主画面（即使排序第一）
+    let a15 = DisplayPriorityArbiter(order: [.npc, .radio, .police])
+    a15.ingest(event(.npc, 9, offset: 0.2, time: 0))
+    check(a15.evaluate(now: 0.2).main == nil, "未确认不上主画面：单帧路人即使排序第一也不升级")
+    checkEqual(a15.evaluate(now: 0.2).overlays, [.npc], "未确认不上主画面：只在叠加条预热")
+
+    // clearTrack：换轨无当前句时立即清掉该路旧句
+    let a16 = DisplayPriorityArbiter()
+    a16.ingest(event(.radio, 1, offset: 0.2, time: 0))
+    a16.ingest(event(.radio, 1, offset: 0.5, time: 0.6))
+    check(a16.evaluate(now: 0.7).main == .radio, "换轨清空：电台已为主画面")
+    a16.clearTrack(.radio)
+    let cleared = a16.evaluate(now: 0.7)
+    check(cleared.main == nil && cleared.overlays.isEmpty, "换轨清空：立即清掉该路旧句")
+    check(a16.entry(for: .radio) == nil, "换轨清空：该路状态一并清空")
+
+    // reset：停止识别清空全部状态
+    a16.ingest(event(.police, 4, offset: 0.2, time: 1.0))
+    a16.reset()
+    check(a16.evaluate(now: 1.0).main == nil && a16.evaluate(now: 1.0).active.isEmpty,
+          "停止识别：reset 清空全部轨道状态")
+
+    // 参数即时生效：把 TTL 调小后主画面按新参数退场
+    let a17 = DisplayPriorityArbiter()
+    a17.ingest(event(.radio, 1, offset: 0.2, time: 0, end: nil))
+    a17.ingest(event(.radio, 1, offset: 0.5, time: 0.6, end: nil))
+    check(a17.evaluate(now: 1.0).main == .radio, "参数即时生效：默认 TTL 下主画面保留")
+    var tuned = DisplayPriorityConfig.default
+    tuned.radio.ttl = 0.8
+    tuned.radio.minDisplay = 0.5
+    a17.config = tuned
+    check(a17.evaluate(now: 0.6 + 0.9).main == nil, "参数即时生效：调小 TTL 后按新参数退场")
+}
+
+// 10.5 叠加条版式规格
+checkEqual(OverlayBarSpec.maxOverlays, 2, "叠加条规格：最多 2 条")
+checkEqual(OverlayBarSpec.maxTextLines, 2, "叠加条规格：正文最多 2 行")
+check(OverlayBarSpec.fontScale < 1.0 && OverlayBarSpec.fontScale > 0.4,
+      "叠加条规格：字号比主字幕小一档（0.62 倍）")
+checkEqual(OverlayBarSpec.reservedHeight(count: 0, isPhone: true), 0.0,
+           "叠加条规格：0 条不占预留区")
+checkEqual(OverlayBarSpec.reservedHeight(count: 1, isPhone: true), 46.0,
+           "叠加条规格：1 条按单行高度占位")
+checkEqual(OverlayBarSpec.reservedHeight(count: 2, isPhone: true), 100.0,
+           "叠加条规格：2 条按两行 + 间距占位")
+checkEqual(OverlayBarSpec.reservedHeight(count: 3, isPhone: true), 100.0,
+           "叠加条规格：超过 2 条仍按 2 条占位")
+checkEqual(OverlayBarSpec.reservedHeight(count: 2, isPhone: false), 116.0,
+           "叠加条规格：iPad 预留高度按大号行高")
+check(OverlayBarSpec.immersiveOpacity < 1.0 && OverlayBarSpec.immersiveOpacity > 0.5,
+      "叠加条规格：沉浸模式更透明但仍可见")
+check(OverlayBarSpec.immersiveScale < 1.0 && OverlayBarSpec.immersiveScale > 0.7,
+      "叠加条规格：沉浸模式更小一档")
+
+// 10.6 说话人标签与稳定配色
+checkEqual(OverlaySpeakerStyle.label(speaker: nil), "路人",
+           "说话人标签：无 speaker 数据时显示通用「路人」，不编造角色名")
+checkEqual(OverlaySpeakerStyle.label(speaker: "   "), "路人", "说话人标签：空白 speaker 兜底「路人」")
+checkEqual(OverlaySpeakerStyle.label(speaker: " Tony "), "Tony", "说话人标签：有 speaker 时用数据原值")
+checkEqual(OverlaySpeakerStyle.label(speaker: "Tony"), "Tony", "说话人标签：原值稳定")
+checkEqual(OverlaySpeakerStyle.colorIndex(speaker: nil, trackN: 4), 4,
+           "说话人配色：无身份按轨号稳定分色")
+checkEqual(OverlaySpeakerStyle.colorIndex(speaker: nil, trackN: 10), 4,
+           "说话人配色：同轨对话内颜色稳定（轨号取模）")
+check(OverlaySpeakerStyle.colorIndex(speaker: nil, trackN: 0) == 0,
+      "说话人配色：轨号 0 落在 0 号色")
+checkEqual(OverlaySpeakerStyle.colorIndex(speaker: "Tony", trackN: 1),
+           OverlaySpeakerStyle.colorIndex(speaker: "Tony", trackN: 99),
+           "说话人配色：同一说话人跨轨颜色一致")
+check(OverlaySpeakerStyle.colorIndex(speaker: "Tony", trackN: 1) >= 0
+        && OverlaySpeakerStyle.colorIndex(speaker: "Tony", trackN: 1) < OverlaySpeakerStyle.paletteCount,
+      "说话人配色：下标在色板范围内")
+checkEqual(OverlaySpeakerStyle.stableIndex(for: "Luis"), OverlaySpeakerStyle.stableIndex(for: "Luis"),
+           "说话人配色：哈希分色确定可复现")
+checkEqual(OverlaySpeakerStyle.paletteCount, 6, "说话人配色：6 色色板")
+check(!DisplayTrack.allCases.map { $0.sourceLabel }.contains(""),
+      "轨道元数据：每路都有叠加条来源标识")
+for track in DisplayTrack.allCases {
+    check(!track.displayName.isEmpty && !track.iconName.isEmpty,
+          "轨道元数据：\(track.rawValue) 有显示名与图标")
+}
+
+// MARK: - 9. 0.2.6：版本号与 Release 一致，且更新提示能查到新版
 
 do {
     let repoRoot = CommandLine.arguments.count > 1
@@ -465,8 +838,8 @@ do {
     func readText(_ rel: String) -> String? {
         try? String(contentsOfFile: repoRoot + "/" + rel, encoding: .utf8)
     }
-    checkEqual(AppVersion.marketing, "0.2.5", "版本一致：AppVersion.marketing 为 0.2.5")
-    checkEqual(AppVersion.build, "14", "版本一致：AppVersion.build 为 14")
+    checkEqual(AppVersion.marketing, "0.2.6", "版本一致：AppVersion.marketing 为 0.2.6")
+    checkEqual(AppVersion.build, "15", "版本一致：AppVersion.build 为 15")
     if let project = readText("project.yml") {
         check(project.contains("CFBundleShortVersionString: \"\(AppVersion.marketing)\""),
               "版本一致：project.yml CFBundleShortVersionString = \(AppVersion.marketing)")
@@ -486,15 +859,15 @@ do {
 
     // 更新提示能查到新版：用实际版本号对照一份“仓库已有下一版”的 Release 列表。
     let newerJSON = """
-    [{"tag_name":"v0.2.4","assets":[{"name":"ViceRadio-unsigned-0.2.4.ipa"}]},
-     {"tag_name":"v0.2.6","assets":[{"name":"ViceRadio-unsigned-0.2.6.ipa"}]}]
+    [{"tag_name":"v0.2.5","assets":[{"name":"ViceRadio-unsigned-0.2.5.ipa"}]},
+     {"tag_name":"v0.2.7","assets":[{"name":"ViceRadio-unsigned-0.2.7.ipa"}]}]
     """
     let newerData = Data(newerJSON.utf8)
     let found = AppUpdateFeed.latest(fromReleasesData: newerData,
                                      currentVersion: AppVersion.marketing)
-    checkEqual(found?.version ?? "", "0.2.6", "版本一致：当前版本启动检查能查到仓库更新版 0.2.6")
+    checkEqual(found?.version ?? "", "0.2.7", "版本一致：当前版本启动检查能查到仓库更新版 0.2.7")
     checkEqual(found?.downloadURL.absoluteString ?? "",
-               "https://gitee.com/PandaQ1996/ViceRadio/releases/download/v0.2.6/ViceRadio-unsigned-0.2.6.ipa",
+               "https://gitee.com/PandaQ1996/ViceRadio/releases/download/v0.2.7/ViceRadio-unsigned-0.2.7.ipa",
                "版本一致：更新提示下载按钮指向 Gitee 直链")
     check(AppUpdateFeed.latest(fromReleasesData: newerData,
                                currentVersion: AppVersion.marketing) != nil,
@@ -516,7 +889,7 @@ do {
     check(failMsg.contains("检查更新失败"), "检查更新：手动检查网络失败时给出失败文案")
     let newMsg = AppUpdateFeed.manualResultMessage(info: found, reachable: true,
                                                    current: AppVersion.marketing)
-    check(newMsg.contains("发现新版本 0.2.6") && newMsg.contains("Gitee 直链"),
+    check(newMsg.contains("发现新版本 0.2.7") && newMsg.contains("Gitee 直链"),
           "检查更新：手动检查到新版时提示版本与下载方式")
 } catch {
     failed += 1

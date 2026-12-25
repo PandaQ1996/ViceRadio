@@ -6,9 +6,15 @@ struct SettingsView: View {
     @EnvironmentObject private var viewModel: SubtitleViewModel
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
     @State private var showOnboarding = false
+    /// 0.2.6：显示优先级排序是否进入拖拽编辑态。
+    @State private var editPriorityOrder = false
     /// 0.2.5：设置页手动检查更新（启动静默检测保留在 ContentView）。
     @StateObject private var updateChecker = AppUpdateChecker()
     @Environment(\.openURL) private var openURL
+
+    private func priorityIndex(of track: DisplayTrack) -> Int {
+        settings.displayPriorityOrder.firstIndex(of: track) ?? 0
+    }
 
     var body: some View {
         Form {
@@ -91,6 +97,44 @@ struct SettingsView: View {
                         .tag(theme)
                     }
                 }
+            }
+
+            Section("显示优先级（0.2.6）") {
+                Picker("排序预设", selection: Binding(
+                    get: { settings.displayPriorityPreset },
+                    set: { preset in
+                        if let preset { settings.displayPriorityOrder = preset.order }
+                    }
+                )) {
+                    ForEach(DisplayPriorityPreset.allCases) { preset in
+                        Text(preset.displayName).tag(Optional(preset))
+                    }
+                    if settings.displayPriorityPreset == nil {
+                        Text("自定义").tag(Optional<DisplayPriorityPreset>.none)
+                    }
+                }
+                ForEach(settings.displayPriorityOrder, id: \.self) { track in
+                    HStack(spacing: 10) {
+                        Text("\(priorityIndex(of: track) + 1)")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .frame(width: 16, alignment: .leading)
+                        Image(systemName: track.iconName)
+                            .frame(width: 20)
+                        Text(track.displayName)
+                    }
+                }
+                .onMove { source, destination in
+                    var order = settings.displayPriorityOrder
+                    order.move(fromOffsets: source, toOffset: destination)
+                    settings.displayPriorityOrder = order
+                }
+                Button(editPriorityOrder ? "完成排序" : "调整顺序（拖拽）") {
+                    withAnimation { editPriorityOrder.toggle() }
+                }
+                Text("三路（电台/音乐、警用、路人）各自持续识别，排序只决定谁在主画面、谁进底部叠加条（最多 2 条）；排在后面的不会停止识别。默认：电台/音乐 > 警用 > 路人。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
             }
 
             Section("背景") {
@@ -226,8 +270,8 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section("NPC 路人对话浮层（0.1.25）") {
-                Toggle("显示 NPC 路人对话浮层（压在主字幕上方）", isOn: $settings.npcOverlayEnabled)
+            Section("路人对话（0.2.6 起参与显示优先级）") {
+                Toggle("显示路人对话（主画面 / 底部叠加条）", isOn: $settings.npcOverlayEnabled)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("NPC 浮层字体大小")
@@ -248,10 +292,10 @@ struct SettingsView: View {
                     }
                     Slider(value: $settings.npcOverlayBoxScale, in: 0.8...1.5, step: 0.05)
                 }
-                Text("两项只影响 NPC 路人浮层（字体与气泡宽度/内边距），不影响主字幕字号。")
+                Text("两项只影响路人对话显示（主画面/叠加条字号与宽度），不影响主字幕字号。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
-                Text("NPC 走独立浮层（显示在主字幕上方、顶部居中），不替换电台/歌曲/警用主字幕；不做 TTS 朗读。对话上下文 conversations.bin（GSCNV1）已随 App 内置，0.2.4 起默认开启，命中即显示路人短句；电视对白/环境短句较多时可按需关闭。")
+                Text("0.2.6 起路人对话作为第三路参与显示优先级：排序第一且已确认时上全屏主画面（说话人标签 + 冒号 + 按说话人分色的名字），否则进底部固定预留区叠加条（来源标识、字号小一档、最多两行）；不做 TTS 朗读。无说话人数据时标签统一显示「路人」，颜色按轨号在该段对话内保持稳定，不编造角色名。电视对白/环境短句较多时可按需关闭。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -354,6 +398,7 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(ViceBackground())
         .tint(settings.accentTheme.color)
+        .environment(\.editMode, .constant(editPriorityOrder ? .active : .inactive))
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showOnboarding) {

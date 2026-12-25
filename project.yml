@@ -69,10 +69,10 @@ targets:
       properties:
         CFBundleDisplayName: Vice Radio
         CFBundleName: Vice Radio
-        # 0.2.5：iPad 横屏补音源切换、专注模式歌词提亮与顶栏字重统一、iPhone 横竖屏菜单对齐、删识别源与频道筛选、设置页手动检查更新；
+        # 0.2.6：显示优先级（三路状态机 + 路人全屏主画面 + 叠加条 + 排序预设/拖拽 + 诊断调参）、界面修复（信息抽屉/底栏圆角/整屏居中）；
         # 按 GPL-3.0 发布（GPL 口径 B）；版本号不带括号构建号；CFBundleVersion 保留数字供系统升级判断。
-        CFBundleShortVersionString: "0.2.5"
-        CFBundleVersion: "14"
+        CFBundleShortVersionString: "0.2.6"
+        CFBundleVersion: "15"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # P0 实验分支：Xbox 串流（xHome）需访问本地网络连接同局域网主机（仅「设置 → Xbox 串流」内使用）。

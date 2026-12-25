@@ -23,6 +23,19 @@ enum RecognitionAudioSource {
     case xboxStream
 }
 
+/// 0.2.6：叠加条条目（来源标识 + 当前句 + 是否待确认预热；npC 另带说话人标签与配色下标）。
+struct DisplayOverlayItem: Identifiable, Equatable {
+    let id: String
+    let track: DisplayTrack
+    let line: SubtitleLine
+    let sourceLabel: String
+    let isPending: Bool
+    /// 仅路人：说话人显示标签（无 speaker 数据时兜底「路人」，不编造角色名）。
+    let speaker: String?
+    /// 仅路人：按说话人/轨号稳定分色的下标（0..<OverlaySpeakerStyle.paletteCount）。
+    let speakerColorIndex: Int
+}
+
 /// 主界面状态与识别流水线编排：
 /// AudioCapture(PCM 帧) -> RecognitionEngine(匹配事件)
 /// -> SubtitleStore(按 library+trackN+offset 查字幕) -> UI。
@@ -73,6 +86,72 @@ final class SubtitleViewModel: ObservableObject {
     @Published private(set) var subtitleDatabaseReady = false
     /// 最近一次引擎诊断快照（诊断页实时分数/状态）。
     @Published private(set) var lastDiagnostic: RecognitionDiagnostic?
+
+    // MARK: - 0.2.6 显示优先级（三路独立 + 主画面/叠加条）
+
+    /// 当前主画面轨道（nil = 0 路活跃，待机/聆听态）；视图据此决定渲染电台/警用/路人全屏。
+    @Published private(set) var displayMainTrack: DisplayTrack?
+    /// 底部固定预留区的叠加条（按排序，最多 2 条）。
+    @Published private(set) var displayOverlays: [DisplayOverlayItem] = []
+    /// 主画面为路人对话时的当前句与说话人标签。
+    @Published private(set) var npcMainLine: SubtitleLine?
+    @Published private(set) var npcMainSpeaker: String?
+
+    /// 单路展示快照：电台/音乐 与 警用 各自独立保存，主画面切换时回放，互不覆盖。
+    private struct TrackDisplaySnapshot {
+        var currentLine: SubtitleLine?
+        var previousLine: SubtitleLine?
+        var nextLine: SubtitleLine?
+        var pastLines: [SubtitleLine]
+        var upcomingLines: [SubtitleLine]
+        var stationName: String?
+        var stationNameZH: String?
+        var stationNameEN: String?
+        var contentTitle: String?
+        var libraryKind: LibraryKind?
+        var isAdBreak: Bool
+        var policeAgency: PoliceAgency
+        var isGap: Bool
+        var currentTrackInstrumental: Bool
+        var secondsToNextLyric: Double?
+        var currentMatch: RecognitionMatch?
+        var policeHistory: [SubtitleLine]
+
+        init(currentLine: SubtitleLine? = nil, previousLine: SubtitleLine? = nil,
+             nextLine: SubtitleLine? = nil, pastLines: [SubtitleLine] = [],
+             upcomingLines: [SubtitleLine] = [], stationName: String? = nil,
+             stationNameZH: String? = nil, stationNameEN: String? = nil,
+             contentTitle: String? = nil, libraryKind: LibraryKind? = nil,
+             isAdBreak: Bool = false, policeAgency: PoliceAgency = .viceCity,
+             isGap: Bool = false, currentTrackInstrumental: Bool = false,
+             secondsToNextLyric: Double? = nil, currentMatch: RecognitionMatch? = nil,
+             policeHistory: [SubtitleLine] = []) {
+            self.currentLine = currentLine
+            self.previousLine = previousLine
+            self.nextLine = nextLine
+            self.pastLines = pastLines
+            self.upcomingLines = upcomingLines
+            self.stationName = stationName
+            self.stationNameZH = stationNameZH
+            self.stationNameEN = stationNameEN
+            self.contentTitle = contentTitle
+            self.libraryKind = libraryKind
+            self.isAdBreak = isAdBreak
+            self.policeAgency = policeAgency
+            self.isGap = isGap
+            self.currentTrackInstrumental = currentTrackInstrumental
+            self.secondsToNextLyric = secondsToNextLyric
+            self.currentMatch = currentMatch
+            self.policeHistory = policeHistory
+        }
+    }
+
+    private var radioSnapshot = TrackDisplaySnapshot()
+    private var policeSnapshot = TrackDisplaySnapshot()
+    private let displayArbiter = DisplayPriorityArbiter()
+    /// 路人路最近一次命中的字幕行与原始 speaker（叠加条/主画面共用）。
+    private var lastNpcTrackLine: SubtitleLine?
+    private var lastNpcSpeakerRaw: String?
 
     /// 诊断日志（导出调参用，见 Diagnostics/DiagnosticLog.swift）。
     let diagnosticLog = DiagnosticLog.shared
@@ -475,7 +554,16 @@ final class SubtitleViewModel: ObservableObject {
         npcOverlayDismissWorkItem?.cancel()
         npcOverlayDismissWorkItem = nil
         npcOverlayLine = nil
+        npcMainLine = nil
+        npcMainSpeaker = nil
         lastNpcLineID = nil
+        lastNpcTrackLine = nil
+        lastNpcSpeakerRaw = nil
+        displayArbiter.reset()
+        displayMainTrack = nil
+        displayOverlays = []
+        radioSnapshot = TrackDisplaySnapshot()
+        policeSnapshot = TrackDisplaySnapshot()
         currentTrackInstrumental = false
         secondsToNextLyric = nil
         lastDiagnostic = nil
@@ -592,27 +680,30 @@ final class SubtitleViewModel: ObservableObject {
                 // 清空电台（显示「尚未识别到电台」），不把旧台名一直挂着。
                 if let until = self.provisionalStationUntil, Date() >= until {
                     self.provisionalStationUntil = nil
-                    if self.libraryKind == .music {
-                        self.stationName = nil
-                        self.stationNameZH = nil
-                        self.stationNameEN = nil
+                    if self.radioSnapshot.libraryKind == .music {
+                        self.radioSnapshot.stationName = nil
+                        self.radioSnapshot.stationNameZH = nil
+                        self.radioSnapshot.stationNameEN = nil
                         self.lastRadioStationEN = nil
                         self.lastRadioStationZH = nil
                         self.lastLoggedStationKey = nil
                         self.diagnosticLog.log(
                             "MATCH", "歌曲未映射且暂挂超时，清除电台显示")
+                        self.refreshDisplayLayout()
                     }
                 }
                 // 警用粘性衰减（0.1.17）：90s 无任何地名证据就回落默认 VCPD，
                 // 避免跨区或关电台后旧机构一直挂着。
-                if self.libraryKind == .police,
-                   self.policeAgency != .viceCity,
+                if self.policeSnapshot.libraryKind == .police,
+                   self.policeSnapshot.policeAgency != .viceCity,
                    let last = self.lastPoliceMatchAt,
                    Date().timeIntervalSince(last) > Self.policeStickyTimeout {
-                    self.policeAgency = .viceCity
+                    self.policeSnapshot.policeAgency = .viceCity
                     self.lastPoliceMatchAt = nil
                     self.diagnosticLog.log("POLICE", "粘性衰减：90s 无地名证据，回落默认 罪恶城警局")
                 }
+                // 0.2.6：显示优先级时间推进（过期退场 / hold 到期 / 叠加条提前退 / 待确认预热收敛）。
+                self.refreshDisplayLayout()
                 // 间歇判定：已有字幕且 >2.5s 无新匹配 → 弱化保持上一句，
                 // 不切回聆听提示；匹配恢复时 handleMatch 清除。
                 if self.currentLine != nil, let last = self.lastMatchAt,
@@ -673,7 +764,7 @@ final class SubtitleViewModel: ObservableObject {
         // 亚秒级交替时优先保持歌曲轨，避免歌词/电台 0.5s 反复横跳；真正切台时
         // 歌曲停止命中，超过 1.2s 后电台 ident 会被正常接受。
         if let lastKey = lastDisplayedTrackKey, let infoKey, infoKey != lastKey,
-           match.library == .radio, libraryKind == .music,
+           match.library == .radio, radioSnapshot.libraryKind == .music,
            let lastAt = lastAcceptedMatchAt,
            Date().timeIntervalSince(lastAt) < 1.2 {
             return
@@ -734,8 +825,8 @@ final class SubtitleViewModel: ObservableObject {
                 // 改为沿用上一确认电台并起 6s 宽限：期间任何 ident/DJ/映射
                 // 命中即转正；到期仍无确认由定时器清空（宁短暂沿用不闪屏）。
                 // 若此前无任何确认电台（刚启动/切台后首曲未映射），保持 nil。
-                displayEN = lastRadioStationEN ?? stationNameEN
-                displayZH = lastRadioStationZH ?? stationNameZH
+                displayEN = lastRadioStationEN ?? radioSnapshot.stationNameEN ?? stationNameEN
+                displayZH = lastRadioStationZH ?? radioSnapshot.stationNameZH ?? stationNameZH
                 if displayEN != nil {
                     provisionalStationUntil =
                         Date().addingTimeInterval(Self.unmappedSongStationGrace)
@@ -785,7 +876,8 @@ final class SubtitleViewModel: ObservableObject {
         lastAcceptedMatchAt = Date()
         lastDisplayedTrackKey = infoKey ?? lastDisplayedTrackKey
         // 广告弱提示（0.1.13）：只在值变化时写，避免每 step 触发多余刷新。
-        if isAdBreak != isAdvert { isAdBreak = isAdvert }
+        let priorAdBreak = match.library == .police ? policeSnapshot.isAdBreak : radioSnapshot.isAdBreak
+        if priorAdBreak != isAdvert { isAdBreak = isAdvert }
         // 离开警用（电台/歌曲/NPC 任一确认）就清掉警用历史与机构粘性，
         // 避免下次进警用时把上次会话的旧播报/旧机构带进来。
         if match.library != .police {
@@ -793,6 +885,7 @@ final class SubtitleViewModel: ObservableObject {
             if !policeHistory.isEmpty { policeHistory = [] }
             if !policeMatchCache.isEmpty { policeMatchCache.removeAll() }
             lastPoliceMatchAt = nil
+            if policeSnapshot.policeAgency != .viceCity { policeSnapshot.policeAgency = .viceCity }
             if policeAgency != .viceCity { policeAgency = .viceCity }
         }
         if match.library == .music, displayEN == nil, isTrackChange {
@@ -856,7 +949,7 @@ final class SubtitleViewModel: ObservableObject {
             // 前奏残留修复（0.1.21）：已切新轨但首句未到，立即清旧歌词。
             currentLine = nil; previousLine = nil; nextLine = nil
             isSubtitleGap = true
-        } else if currentLine != nil {
+        } else if (match.library == .police ? policeSnapshot.currentLine : radioSnapshot.currentLine) != nil {
             isSubtitleGap = true
         }
 
@@ -922,7 +1015,7 @@ final class SubtitleViewModel: ObservableObject {
                 }
                 if let hit = result.hit {
                     lastPoliceMatchAt = Date()
-                    if hit.agency != policeAgency {
+                    if hit.agency != policeSnapshot.policeAgency {
                         policeAgency = hit.agency
                         diagnosticLog.log(
                             "POLICE",
@@ -1041,6 +1134,144 @@ final class SubtitleViewModel: ObservableObject {
             pastLines = []
             upcomingLines = []
         }
+
+        // 0.2.6：三路显示优先级——本路命中交给状态机，由状态机决定主画面/叠加条。
+        let displayTrack: DisplayTrack = match.library == .police ? .police : .radio
+        let nowTime = Date().timeIntervalSinceReferenceDate
+        if let current {
+            displayArbiter.ingest(DisplayTrackEvent(
+                track: displayTrack, lineID: current.id,
+                cueStart: current.startSeconds, cueEnd: current.endSeconds,
+                offset: effectiveOffset, time: nowTime))
+        } else if isTrackChange {
+            // 换轨且无当前句（前奏/纯音乐）：该路旧句立即退场，避免旧轨残句继续显示。
+            displayArbiter.clearTrack(displayTrack)
+        }
+        captureSnapshot(for: match.library)
+        refreshDisplayLayout()
+    }
+
+    // MARK: - 0.2.6 显示优先级接线
+
+    /// 把当前 @Published 属性（刚由 handleMatch 写入的本路数据）存进该路快照。
+    private func captureSnapshot(for library: LibraryKind) {
+        let snapshot = TrackDisplaySnapshot(
+            currentLine: currentLine, previousLine: previousLine, nextLine: nextLine,
+            pastLines: pastLines, upcomingLines: upcomingLines,
+            stationName: stationName, stationNameZH: stationNameZH,
+            stationNameEN: stationNameEN, contentTitle: contentTitle,
+            libraryKind: libraryKind, isAdBreak: isAdBreak,
+            policeAgency: policeAgency, isGap: isSubtitleGap,
+            currentTrackInstrumental: currentTrackInstrumental,
+            secondsToNextLyric: secondsToNextLyric, currentMatch: currentMatch,
+            policeHistory: policeHistory)
+        if library == .police { policeSnapshot = snapshot } else { radioSnapshot = snapshot }
+    }
+
+    /// 按最新排序/参数评估三路状态，并把主画面快照回放到界面属性（变化才写，避免多余刷新）。
+    private func refreshDisplayLayout() {
+        let defaults = UserDefaults.standard
+        displayArbiter.order = DisplayPriorityOrder.load(from: defaults)
+        displayArbiter.config = DisplayPrioritySettings.load(from: defaults)
+        let now = Date().timeIntervalSinceReferenceDate
+        let layout = displayArbiter.evaluate(now: now)
+        applyDisplayLayout(layout, now: now)
+    }
+
+    private func applyDisplayLayout(_ layout: DisplayLayout, now: TimeInterval) {
+        let newMain = layout.main
+        if displayMainTrack != newMain { displayMainTrack = newMain }
+
+        switch newMain {
+        case .some(.radio):
+            applyDisplaySnapshot(radioSnapshot)
+            setNPCMain(nil, speaker: nil)
+        case .some(.police):
+            applyDisplaySnapshot(policeSnapshot)
+            setNPCMain(nil, speaker: nil)
+        case .some(.npc):
+            let line = lastNpcTrackLine
+            setNPCMain(line, speaker: line.map {
+                OverlaySpeakerStyle.label(speaker: lastNpcSpeakerRaw ?? $0.speaker)
+            })
+        case .none:
+            clearDisplayedLines()
+            setNPCMain(nil, speaker: nil)
+        }
+
+        var items: [DisplayOverlayItem] = []
+        for track in layout.overlays {
+            switch track {
+            case .radio:
+                if let line = radioSnapshot.currentLine {
+                    let label = radioSnapshot.libraryKind == .music ? "歌曲" : "电台"
+                    items.append(DisplayOverlayItem(
+                        id: "radio-\(line.id)", track: .radio, line: line,
+                        sourceLabel: label,
+                        isPending: displayArbiter.isPendingOverlay(.radio, now: now),
+                        speaker: nil, speakerColorIndex: 0))
+                }
+            case .police:
+                if let line = policeSnapshot.currentLine {
+                    items.append(DisplayOverlayItem(
+                        id: "police-\(line.id)", track: .police, line: line,
+                        sourceLabel: "警用",
+                        isPending: displayArbiter.isPendingOverlay(.police, now: now),
+                        speaker: nil, speakerColorIndex: 0))
+                }
+            case .npc:
+                if let line = lastNpcTrackLine {
+                    let raw = lastNpcSpeakerRaw ?? line.speaker
+                    items.append(DisplayOverlayItem(
+                        id: "npc-\(line.id)", track: .npc, line: line,
+                        sourceLabel: "路人",
+                        isPending: displayArbiter.isPendingOverlay(.npc, now: now),
+                        speaker: OverlaySpeakerStyle.label(speaker: raw),
+                        speakerColorIndex: OverlaySpeakerStyle.colorIndex(
+                            speaker: raw, trackN: line.trackN)))
+                }
+            }
+        }
+        if displayOverlays != items { displayOverlays = items }
+        // 兼容旧属性：npcOverlayLine 仅保留给诊断/兼容读取（顶部浮层已由叠加条与全屏主画面取代）。
+    }
+
+    private func setNPCMain(_ line: SubtitleLine?, speaker: String?) {
+        if npcMainLine != line { npcMainLine = line }
+        if npcMainSpeaker != speaker { npcMainSpeaker = speaker }
+    }
+
+    private func applyDisplaySnapshot(_ snapshot: TrackDisplaySnapshot) {
+        if currentLine != snapshot.currentLine { currentLine = snapshot.currentLine }
+        if previousLine != snapshot.previousLine { previousLine = snapshot.previousLine }
+        if nextLine != snapshot.nextLine { nextLine = snapshot.nextLine }
+        if pastLines != snapshot.pastLines { pastLines = snapshot.pastLines }
+        if upcomingLines != snapshot.upcomingLines { upcomingLines = snapshot.upcomingLines }
+        if stationName != snapshot.stationName { stationName = snapshot.stationName }
+        if stationNameZH != snapshot.stationNameZH { stationNameZH = snapshot.stationNameZH }
+        if stationNameEN != snapshot.stationNameEN { stationNameEN = snapshot.stationNameEN }
+        if contentTitle != snapshot.contentTitle { contentTitle = snapshot.contentTitle }
+        if libraryKind != snapshot.libraryKind { libraryKind = snapshot.libraryKind }
+        if isAdBreak != snapshot.isAdBreak { isAdBreak = snapshot.isAdBreak }
+        if policeAgency != snapshot.policeAgency { policeAgency = snapshot.policeAgency }
+        if isSubtitleGap != snapshot.isGap { isSubtitleGap = snapshot.isGap }
+        if currentTrackInstrumental != snapshot.currentTrackInstrumental {
+            currentTrackInstrumental = snapshot.currentTrackInstrumental
+        }
+        if secondsToNextLyric != snapshot.secondsToNextLyric {
+            secondsToNextLyric = snapshot.secondsToNextLyric
+        }
+        if policeHistory != snapshot.policeHistory { policeHistory = snapshot.policeHistory }
+        if currentMatch != snapshot.currentMatch { currentMatch = snapshot.currentMatch }
+    }
+
+    private func clearDisplayedLines() {
+        if currentLine != nil { currentLine = nil }
+        if previousLine != nil { previousLine = nil }
+        if nextLine != nil { nextLine = nil }
+        if !pastLines.isEmpty { pastLines = [] }
+        if !upcomingLines.isEmpty { upcomingLines = [] }
+        if isSubtitleGap { isSubtitleGap = false }
     }
 
     // MARK: - 0.1.25 NPC 浮层 / 候选诊断补全
@@ -1049,11 +1280,12 @@ final class SubtitleViewModel: ObservableObject {
     /// 不做 TTS，不改 currentLine / 电台 / 历史。
     /// 0.2.4：默认开关改为开启；命中/取不到行/被关闭均写 [NPC] 诊断日志，便于真机复验路人语音识别。
     private func handleNpcMatch(_ match: RecognitionMatch) {
-        let enabled = (UserDefaults.standard.object(forKey: "settings.npcOverlayEnabled") as? Bool) ?? true
+        let enabled = OverlayDefaults.npcOverlayEnabled(
+            stored: UserDefaults.standard.object(forKey: "settings.npcOverlayEnabled"))
         guard enabled else {
             if let last = lastNpcDisabledLogAt, Date().timeIntervalSince(last) < 5 { return }
             lastNpcDisabledLogAt = Date()
-            diagnosticLog.log("NPC", "命中 NPC 路人对话，但设置里已关闭 NPC 浮层，未显示")
+            diagnosticLog.log("NPC", "命中 NPC 路人对话，但设置里已关闭 NPC 字幕，未显示")
             return
         }
         guard let trackN = match.trackN,
@@ -1064,18 +1296,19 @@ final class SubtitleViewModel: ObservableObject {
             diagnosticLog.log("NPC", "命中 NPC 轨=\(match.trackN ?? -1) 但未取到字幕行（npc 库=\(subtitleStores[.npc] != nil)）")
             return
         }
-        if npcOverlayLine?.id != line.id {
-            npcOverlayLine = line
-            lastNpcLineID = line.id
-            DiagnosticLog.shared.log("NPC", "浮层显示 NPC 路人对话：轨=\(trackN) 位置=\(String(format: "%.2f", match.offsetSeconds))s")
+        if lastNpcTrackLine?.id != line.id {
+            DiagnosticLog.shared.log("NPC", "显示 NPC 路人对话：轨=\(trackN) 位置=\(String(format: "%.2f", match.offsetSeconds))s")
         }
-        npcOverlayDismissWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.npcOverlayLine = nil
-            self?.lastNpcLineID = nil
-        }
-        npcOverlayDismissWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: item)
+        lastNpcTrackLine = line
+        lastNpcSpeakerRaw = line.speaker
+        // 0.2.6：路人对话作为第三路进入显示优先级状态机（主画面或叠加条），
+        // 不再固定顶部浮层；过期退场/保持时间由状态机按参数统一管理。
+        displayArbiter.ingest(DisplayTrackEvent(
+            track: .npc, lineID: line.id,
+            cueStart: line.startSeconds, cueEnd: line.endSeconds,
+            offset: match.offsetSeconds,
+            time: Date().timeIntervalSinceReferenceDate))
+        refreshDisplayLayout()
     }
 
     /// 给诊断快照补上候选轨名（仅警用候选有轨号；带缓存，主线程调用）。

@@ -426,6 +426,24 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(npcOverlayBoxScale, forKey: Keys.npcOverlayBoxScale) }
     }
 
+    /// 0.2.6 显示优先级排序（默认 / 警察优先 / 路人优先 三预设 + 拖拽自定义）；
+    /// ViewModel 每个评估 tick 从 UserDefaults 同键读取，改完即时生效。
+    @Published var displayPriorityOrder: [DisplayTrack] {
+        didSet {
+            let normalized = DisplayPriorityOrder.normalized(displayPriorityOrder)
+            if normalized != displayPriorityOrder {
+                displayPriorityOrder = normalized
+                return
+            }
+            DisplayPriorityOrder.save(displayPriorityOrder)
+        }
+    }
+
+    /// 当前排序对应的预设（自定义排序时为 nil）。
+    var displayPriorityPreset: DisplayPriorityPreset? {
+        DisplayPriorityOrder.preset(for: displayPriorityOrder)
+    }
+
     /// 当前参数是否与某一档预设完全一致；否则为手动微调。
     var matchingPreset: RecognitionSensitivityPreset? {
         RecognitionSensitivityPreset.allCases.first {
@@ -486,5 +504,6 @@ final class AppSettings: ObservableObject {
             rawValue: defaults.string(forKey: Keys.audioInputChoice) ?? "") ?? .microphone
         npcOverlayFontScale = defaults.object(forKey: Keys.npcOverlayFontScale) as? Double ?? 1.0
         npcOverlayBoxScale = defaults.object(forKey: Keys.npcOverlayBoxScale) as? Double ?? 1.0
+        displayPriorityOrder = DisplayPriorityOrder.load(from: defaults)
     }
 }

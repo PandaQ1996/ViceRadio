@@ -10,7 +10,11 @@ struct ContentView: View {
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
 
     @State private var menuToggled = false
-    @State private var centeredLayout = false
+    /// 0.2.6：主内容默认整屏居中（电台图标/警徽与台词整组居中）；关闭则回到旧左列布局。
+    @State private var centeredLayout = true
+    /// 0.2.6：右侧信息抽屉（取代常驻右浮窗；默认收起，点顶栏信息图标滑出，4s 自动收起，不参与布局）。
+    @State private var infoDrawerOpen = false
+    @State private var infoDrawerWorkItem: DispatchWorkItem?
     @State private var focusMode = false
     /// 专注模式 chrome 可见性（11）：进入/点屏后显示，3s 后淡出。
     @State private var focusChromeVisible = true
@@ -62,14 +66,16 @@ struct ContentView: View {
     /// 0.2.5 横屏改为三行紧凑条（音源切换/开始/入口、电平/字号/深浅/主题、音源说明/匹配状态）约 138pt。
     private func phoneMenuHeight(_ size: CGSize) -> CGFloat {
         if size.width > size.height {
-            return min(size.height * 0.40, 138)
+            // 0.2.6：横屏三行菜单加 12pt 余量，避免圆角下沿/第三行被视口裁切。
+            return min(size.height * 0.44, 150)
         }
         return min(size.height * 0.56, 368)
     }
 
     /// iPhone 底部菜单离屏幕底边（含 Home 指示条安全区）。
     private func phoneMenuBottomPad(_ size: CGSize, insets: UIEdgeInsets) -> CGFloat {
-        (size.width > size.height ? 8 : 12) + insets.bottom
+        // 0.2.6：横屏底部至少让开 Home 指示条 + 10pt，底栏不再贴屏幕下沿被切。
+        (size.width > size.height ? 10 : 12) + max(insets.bottom, size.width > size.height ? 20 : 0)
     }
 
     /// iPhone 底部菜单整体占用（菜单 + 底部留白 + 10pt 呼吸），内容区底边据此让位。
@@ -260,6 +266,7 @@ struct ContentView: View {
                 || UIImage(named: "idle-gta6-logo") != nil else { return false }
         return displayStationZH == nil && displayStationEN == nil
             && viewModel.currentLine == nil && preludeSongTitle == nil
+            && viewModel.npcMainLine == nil
     }
 
     /// 待机页与识别等待态共用（决定落日背景、布局与浅底判定）。
@@ -336,12 +343,15 @@ struct ContentView: View {
                 let contentTopPad: CGFloat = phone
                     ? phoneContentTopPad(insets)
                     : (compactClass ? 64 : 72)
-                let contentBottomPad: CGFloat = phone
+                // 0.2.6：底部叠加条固定预留区（按当前 0/1/2 条占位），主画面底部让位不被覆盖。
+                let overlayReserved = CGFloat(OverlayBarSpec.reservedHeight(
+                    count: viewModel.displayOverlays.count, isPhone: phone))
+                let contentBottomPad: CGFloat = (phone
                     ? (menuVisible ? phoneMenuOccupied(size, insets: insets)
                                    : phoneControlOccupied(size, insets: insets))
                     : ((menuVisible || isWaitingForFirstResult)
                         ? (compactClass ? 24 : 36)
-                        : (compactClass ? 56 : 76))
+                        : (compactClass ? 56 : 76))) + overlayReserved
                 let contentLeadingPad: CGFloat = phone ? insets.left + 16 : (compactClass ? 18 : 36)
                 let contentTrailingPad: CGFloat = phone ? insets.right + 16 : (compactClass ? 18 : 36)
                 ZStack {
@@ -349,6 +359,10 @@ struct ContentView: View {
                     Group {
                         if showStandbyArtwork {
                             idleStandbyLayout(size: size)
+                        } else if viewModel.displayMainTrack == .npc,
+                                  let npcLine = viewModel.npcMainLine {
+                            // 0.2.6：路人对话作为主画面时走全屏排版（说话人标签 + 冒号 + 分色名字）。
+                            npcMainLayout(line: npcLine, size: size)
                         } else if useSplitLayout {
                             landscapeLayout(size: size)
                         } else {
@@ -413,6 +427,10 @@ struct ContentView: View {
                                 .frame(minHeight: menuHeight, alignment: .bottom)
                             }
                             .frame(height: menuHeight)
+                            // 0.2.6：裁成与卡片一致的圆角，去掉圆角后方的直角底层；
+                            // 内容超出时视口自身也按圆角裁切，下沿不再出现直角框。
+                            .background(Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous))
                         }
                         .padding(.leading, menuHorizontalPad + (phone ? insets.left : 0))
                         .padding(.trailing, menuHorizontalPad + (phone ? insets.right : 0))
@@ -420,9 +438,16 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     topChrome(size: size)
-                    // 0.2.0(7)：居中布局的宽屏右侧空白放常驻信息栏（音源/状态/电台/当前内容）。
-                    if centeredLayout, !focusMode, size.width >= 1100, size.width > size.height {
-                        infoRail(size: size)
+                    // 0.2.6：底部固定预留区叠加条（来源标识 + 当前句；专注模式保留，更小更透明）。
+                    if !viewModel.displayOverlays.isEmpty, !showStandbyArtwork {
+                        overlayBarStack(size: size)
+                            .transition(.opacity)
+                    }
+                    // 0.2.6：右侧信息抽屉（默认收起、半透明覆盖、不参与布局、看完自动收起）。
+                    if infoDrawerOpen, !focusMode, !showStandbyArtwork {
+                        infoDrawer(size: size)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                            .zIndex(5)
                     }
                     // 菜单与开始胶囊互斥（1）：菜单可见时不渲染浮动按钮，
                     // 开始/停止只走菜单内按钮；菜单收起才显示右下胶囊。
@@ -430,22 +455,14 @@ struct ContentView: View {
                         bottomRightControl(size: size)
                             .transition(.opacity)
                     }
-                    // 0.1.25 NPC 路人对话浮层：独立于主字幕、叠在最上层，不替换主字幕、不朗读。
-                    if let npcLine = viewModel.npcOverlayLine {
-                        npcOverlay(line: npcLine, size: size)
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .top).combined(with: .opacity),
-                                removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))))
-                    }
                     // 0.2.0(5)：Xbox 串流掉线：暂停并明确给出「重连 / 切回麦克风」，不静默回退。
                     if viewModel.xboxStreamLost {
                         xboxLostBanner(size: size)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
-                // 0.2.0 NPC 浮层进退场：由状态变化驱动弹簧过渡（原先只在视图内部 .animation，
-                // 没有 withAnimation 包裹，进场/退场实际是硬切）。
-                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: viewModel.npcOverlayLine)
+                // 0.2.6：叠加条进退场按条目变化做淡入淡出（不再固定顶部浮层）。
+                .animation(.easeInOut(duration: 0.25), value: viewModel.displayOverlays)
                 .frame(width: size.width, height: size.height)
             }
             .ignoresSafeArea(.all)
@@ -592,9 +609,18 @@ struct ContentView: View {
         let blockWidth = stationWidth + spacing + 660
         return Group {
             if centeredLayout {
-                subtitlePanel(alignment: .center, size: size)
-                    .frame(maxWidth: min(660, size.width - 72))
-                    .frame(maxWidth: .infinity, alignment: .center)
+                // 0.2.6：整屏居中——电台图标/警徽与台词作为一组居中，不再只居中文字、图标消失。
+                HStack(alignment: .center, spacing: spacing) {
+                    if !focusMode {
+                        stationPanel(logoSize: min(230, size.width * 0.20), compact: false)
+                            .frame(width: stationWidth)
+                            .offset(y: -12)
+                            .transition(.opacity)
+                    }
+                    subtitlePanel(alignment: .center, size: size)
+                }
+                .frame(maxWidth: blockWidth, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 HStack(alignment: .center, spacing: spacing) {
                     if !focusMode {
@@ -636,10 +662,8 @@ struct ContentView: View {
                     brandWaveformMark(compact: tightButtons)
                     // 0.1.25：居中布局且已识别电台时，改放「宽版台标 + 台名」，
                     // 省略「Vice Radio」文字（品牌由左侧声波图标保留）。
-                    let showsStationInCapsule: Bool = {
-                        guard centeredLayout, !compact else { return false }
-                        return displayStationZH != nil || displayStationEN != nil
-                    }()
+                    // 0.2.6：整屏居中时台标/警徽与台词整组居中，顶栏不再重复放台标。
+                    let showsStationInCapsule = false
                     // 0.2.5：iPhone 竖屏同样显示「Vice Radio」标题（原先窄屏只剩声波图标，
                     // 与横屏待机截图不一致）；字重深浅底/专注模式统一 semibold，
                     // 不再出现专注模式里一坨粗黑体，深底只保留柔和投影。
@@ -716,6 +740,12 @@ struct ContentView: View {
                 .allowsHitTesting(chromeVisible)
                 // 右按钮半透明胶囊（15）：高度 44，小窗按钮收窄。
                 HStack(spacing: compact ? 2 : 4) {
+                    // 0.2.6：信息抽屉开关（取代常驻右浮窗）。
+                    chromeButton(icon: "info.circle", active: infoDrawerOpen,
+                                 label: infoDrawerOpen ? "收起信息" : "信息",
+                                 compact: tightButtons) {
+                        toggleInfoDrawer()
+                    }
                     chromeButton(icon: centeredLayout ? "rectangle.split.2x1" : "text.aligncenter",
                                  active: centeredLayout, label: "布局切换",
                                  compact: tightButtons) {
@@ -1035,126 +1065,192 @@ struct ContentView: View {
         .allowsHitTesting(false)
     }
 
-    /// 0.1.25 NPC 路人对话浮层（0.2.0 视觉重做）：顶部居中、主字幕层之上；独立于主字幕、不做 TTS。
-    /// 造型：深色毛玻璃圆角卡 + 玉→青渐变细描边 + 左侧「声纹引号」标（右上玉色小光点）+ 标题行，
-    /// 中英分层（中文 17pt 半粗 / 英文 12.5pt 弱化），换句交叉淡入；进退场由外层弹簧过渡驱动。
-    private func npcOverlay(line: SubtitleLine, size: CGSize) -> some View {
+    // MARK: - 0.2.6 路人对话主画面 / 底部叠加条 / 说话人配色
+
+    /// 说话人分色板（避开粉橙/紫渐变近似色；与暖色反馈底区分）：玉青、海湾青、金、天蓝、薄荷、暖沙。
+    private static let speakerPalette: [Color] = [
+        VicePalette.palmGreen,
+        VicePalette.bayCyan,
+        VicePalette.gold,
+        Color(red: 0.56, green: 0.72, blue: 1.0),
+        Color(red: 0.45, green: 0.88, blue: 0.78),
+        Color(red: 0.95, green: 0.78, blue: 0.55)
+    ]
+
+    private func speakerPaletteColor(_ index: Int) -> Color {
+        let count = Self.speakerPalette.count
+        let safe = ((index % count) + count) % count
+        let color = Self.speakerPalette[safe]
+        // 浅底上原色对比不足，压暗一档保持可读。
+        return isLightBackground
+            ? ViceColorContrast.darkened(color, maxLuminance: 0.22)
+            : color
+    }
+
+    /// 0.2.6：路人对话作为主画面时的全屏排版——说话人标签 + 冒号 + 按说话人分色的名字，正文白/亮色。
+    private func npcMainLayout(line: SubtitleLine, size: CGSize) -> some View {
         let zh = line.textZH.trimmingCharacters(in: .whitespacesAndNewlines)
         let en = line.textEN.trimmingCharacters(in: .whitespacesAndNewlines)
         let showZH = settings.languageMode != .englishOnly && !zh.isEmpty
         let showEN = settings.languageMode != .chineseOnly && !en.isEmpty && !(showZH && en == zh)
-        let jade = VicePalette.palmGreen
-        let cyan = VicePalette.bayCyan
-        let compact = windowClass(for: size) == .compact
-        // 0.2.0(7)：设置里可调 NPC 浮层字体大小与方块大小（只影响本浮层）。
-        let fScale = max(0.6, CGFloat(settings.npcOverlayFontScale))
-        let bScale = max(0.6, CGFloat(settings.npcOverlayBoxScale))
-        // 0.2.3：iPhone 横屏扣掉两侧安全区与 32pt 边距，竖屏扣 64pt。
-        let insets = windowInsets
-        let safeCardWidth = size.width
-            - (isPhone ? insets.left + insets.right + 32 : 84)
-        let cardWidth = min(460 * bScale, max(220, safeCardWidth))
-
-        let badge = ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [jade.opacity(0.34), cyan.opacity(0.18)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [jade.opacity(0.92), cyan.opacity(0.48)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing),
-                              lineWidth: 1)
-            Image(systemName: "quote.bubble.fill")
-                .font(.system(size: compact ? 12.5 : 14.5, weight: .semibold))
-                .foregroundColor(jade)
-        }
-        .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
-        .overlay(alignment: .topTrailing) {
-            Circle()
-                .fill(jade)
-                .frame(width: 7, height: 7)
-                .overlay(Circle().stroke(Color(red: 0.05, green: 0.07, blue: 0.10), lineWidth: 1.2))
-                .shadow(color: jade.opacity(0.9), radius: 5)
-                .offset(x: 3, y: -3)
-        }
-
-        let header = HStack(spacing: 6) {
-            Text("路人对话")
-                .font(.system(size: 10.5 * fScale, weight: .heavy))
-                .tracking(1.6)
-                .foregroundColor(jade)
-            Text("NPC")
-                .font(.system(size: 9 * fScale, weight: .bold))
-                .tracking(1.2)
-                .foregroundColor(.white.opacity(0.36))
-            Capsule()
-                .fill(LinearGradient(colors: [jade.opacity(0.50), cyan.opacity(0.06)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .frame(height: 1)
-        }
-
-        let lines = VStack(alignment: .leading, spacing: 3) {
-            if showZH {
-                Text(zh)
-                    .font(.system(size: (compact ? 15 : 17) * fScale, weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineSpacing(2)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.85)
+        let base = effectiveFontSize(for: size)
+        let speaker = viewModel.npcMainSpeaker
+            ?? OverlaySpeakerStyle.label(speaker: line.speaker)
+        let speakerColor = speakerPaletteColor(
+            OverlaySpeakerStyle.colorIndex(speaker: line.speaker, trackN: line.trackN))
+        let compact = windowClass(for: size) == .compact || size.height < 560
+        return VStack(spacing: compact ? 12 : 18) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.wave.2.fill")
+                    .font(.system(size: compact ? 13 : 15, weight: .bold))
+                Text("路人对话")
+                    .font(.system(size: compact ? 12 : 13, weight: .heavy))
+                    .tracking(1.4)
             }
-            if showEN {
-                Text(en)
-                    .font(.system(size: (compact ? 11.5 : 12.5) * fScale, weight: .medium))
-                    .foregroundColor(.white.opacity(0.70))
-                    .lineSpacing(1.5)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.85)
-            }
-        }
+            .foregroundColor(speakerColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(speakerColor.opacity(isLightBackground ? 0.16 : 0.20)))
+            .overlay(Capsule().strokeBorder(speakerColor.opacity(0.55), lineWidth: 1))
 
-        return VStack {
-            HStack(alignment: .top, spacing: 11) {
-                badge
-                VStack(alignment: .leading, spacing: compact ? 4 : 5) {
-                    header
-                    lines
-                        .id(line.id)   // 换句：新文本块淡入替换旧文本块（由外层 .animation 驱动）
-                        .transition(.opacity)
+            VStack(spacing: 10) {
+                if showZH {
+                    (Text("\(speaker)：")
+                        .foregroundColor(speakerColor)
+                        .fontWeight(.heavy)
+                        + Text(zh).foregroundColor(foreground))
+                        .font(.system(size: base * 1.04, weight: .bold))
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(base * 0.18)
+                        .lineLimit(4)
+                        .minimumScaleFactor(0.72)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.leading, 13 * bScale)
-            .padding(.trailing, 15 * bScale)
-            .padding(.vertical, 12 * bScale)
-            .frame(width: cardWidth, alignment: .leading)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                    // 无论深浅主题都压成深色玻璃：保证白字对比（浅色主题下材质偏亮）。
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color(red: 0.045, green: 0.065, blue: 0.10)
-                            .opacity(isLightBackground ? 0.78 : 0.50))
-                    // 顶部一道极淡高光，模拟玻璃弧面。
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(LinearGradient(colors: [.white.opacity(0.09), .clear],
-                                             startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.42)))
+                if showEN {
+                    Text(showZH ? en : "\(speaker)：\(en)")
+                        .font(.system(size: base * 0.80, weight: .semibold, design: .rounded))
+                        .foregroundColor(foreground.opacity(focusMode ? 0.96 : 0.88))
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(base * 0.14)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.72)
                 }
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [jade.opacity(0.62), cyan.opacity(0.26),
-                                                          Color.white.opacity(0.10)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing),
-                                  lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.42), radius: 16, y: 6)
-            .shadow(color: jade.opacity(isLightBackground ? 0.10 : 0.18), radius: 18)
-            Spacer()
+            }
+            .id(line.id)
+            .transition(.opacity)
         }
-        .padding(.horizontal, isPhone ? 12 : 24)
-        .padding(.top, systemTopInset + (compact ? 58 : 68))
-        .allowsHitTesting(false)
+        .frame(maxWidth: 660)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .animation(.easeInOut(duration: 0.3), value: line.id)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("路人对话：\(showZH ? zh : en)")
+    }
+
+    /// 0.2.6：底部固定预留区叠加条（来源标识 + 当前句；字号小一档、最多两行、超长缩字不截断）。
+    /// 沉浸（专注）模式保留，尺寸更小、更透明；不覆盖主画面（主内容底部已按预留高度让位）。
+    private func overlayBarStack(size: CGSize) -> some View {
+        let insets = windowInsets
+        let phone = isPhone
+        let landscapePhone = phone && size.width > size.height
+        let compact = landscapePhone || windowClass(for: size) == .compact
+        let bottomOccupied: CGFloat = focusMode
+            ? insets.bottom + 18
+            : (menuVisible
+               ? (phone ? phoneMenuOccupied(size, insets: insets)
+                        : min(size.height * 0.42, 262) + 16)
+               : (phone ? phoneControlOccupied(size, insets: insets) : 76))
+        let baseFont = effectiveFontSize(for: size)
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: CGFloat(OverlayBarSpec.spacing)) {
+                ForEach(viewModel.displayOverlays) { item in
+                    overlayBarRow(item: item, baseFont: baseFont, compact: compact)
+                }
+            }
+            .padding(.leading, (phone ? insets.left + 16 : 24))
+            .padding(.trailing, (phone ? insets.right + 16 : 24))
+            .frame(maxWidth: 660)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, bottomOccupied + 4)
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func overlayBarRow(item: DisplayOverlayItem, baseFont: Double,
+                              compact: Bool) -> some View {
+        let immersiveScale = focusMode ? OverlayBarSpec.immersiveScale : 1.0
+        let font = max(14, baseFont * OverlayBarSpec.fontScale * immersiveScale)
+        let zh = item.line.textZH.trimmingCharacters(in: .whitespacesAndNewlines)
+        let en = item.line.textEN.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showZH = settings.languageMode != .englishOnly && !zh.isEmpty
+        let primary: String
+        if showZH {
+            primary = zh
+        } else {
+            primary = en
+        }
+        let barText = isLightBackground
+            ? Color(red: 0.10, green: 0.10, blue: 0.14)
+            : Color.white
+        let barFill = isLightBackground
+            ? Color.white.opacity(0.72)
+            : Color(red: 0.045, green: 0.065, blue: 0.10).opacity(0.62)
+        let badgeColor: Color = {
+            switch item.track {
+            case .radio: return accentOnBackground
+            case .police: return isLightBackground
+                ? ViceColorContrast.darkened(VicePalette.gold, maxLuminance: 0.22)
+                : VicePalette.gold
+            case .npc: return speakerPaletteColor(item.speakerColorIndex)
+            }
+        }()
+        let speakerColor = speakerPaletteColor(item.speakerColorIndex)
+        var composed = Text("")
+        if item.track == .npc, let speaker = item.speaker, !speaker.isEmpty, showZH {
+            composed = composed
+                + Text("\(speaker)：").foregroundColor(speakerColor).fontWeight(.heavy)
+        }
+        composed = composed + Text(primary).foregroundColor(barText)
+        let pending = item.isPending
+        return HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 5) {
+                Image(systemName: item.track.iconName)
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(item.sourceLabel)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(badgeColor)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(badgeColor.opacity(0.16)))
+            .overlay(Capsule().strokeBorder(badgeColor.opacity(0.5), lineWidth: 1))
+            composed
+                .font(.system(size: CGFloat(font), weight: .semibold))
+                .lineSpacing(CGFloat(font) * 0.14)
+                .lineLimit(OverlayBarSpec.maxTextLines)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(minHeight: CGFloat(isPhone ? OverlayBarSpec.rowHeightPhone
+                                          : OverlayBarSpec.rowHeightPad) - 6,
+               alignment: .center)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(barFill)
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(foreground.opacity(0.16), lineWidth: 1))
+        .opacity((focusMode ? OverlayBarSpec.immersiveOpacity : 1.0) * (pending ? 0.66 : 1.0))
+        .animation(.easeInOut(duration: 0.25), value: pending)
     }
 
     /// 顶栏毛玻璃胶囊（0.1.16 美化）：ultraThinMaterial 打底 + 主题色斜向
@@ -1197,57 +1293,113 @@ struct ContentView: View {
         .accessibilityLabel(label)
     }
 
-    /// 宽屏居中布局的右侧信息栏（0.2.0(7)）：利用右侧空白显示必要常驻信息。
-    private func infoRail(size: CGSize) -> some View {
+    // MARK: - 0.2.6 信息抽屉（取代常驻右浮窗）
+
+    private func toggleInfoDrawer() {
+        infoDrawerWorkItem?.cancel()
+        infoDrawerWorkItem = nil
+        withAnimation(.easeInOut(duration: 0.25)) {
+            infoDrawerOpen.toggle()
+        }
+        if infoDrawerOpen { scheduleInfoDrawerAutoCollapse() }
+    }
+
+    /// 抽屉打开后 4s 自动收起（看完即走，不长期占画面）。
+    private func scheduleInfoDrawerAutoCollapse() {
+        infoDrawerWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            withAnimation(.easeInOut(duration: 0.25)) { infoDrawerOpen = false }
+        }
+        infoDrawerWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: item)
+    }
+
+    /// 信息抽屉：默认收起、点顶栏信息图标从右侧滑出、半透明覆盖、不参与布局、4s 自动收起。
+    /// 底色跟随主题取色（深底冷调深色玻璃 / 亮底浅色玻璃），不再固定深色发灰。
+    private func infoDrawer(size: CGSize) -> some View {
         let items: [(String, String, String)] = [
             ("音源", viewModel.isUsingXboxAudio ? "Xbox 串流" : "麦克风",
              viewModel.isUsingXboxAudio ? "waveform" : "mic.fill"),
             ("状态", statusDotLabel, "radiowaves.left.and.right"),
             ("电台", displayStationZH ?? displayStationEN ?? "尚未识别", "radio")
         ]
-        return VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Image(systemName: item.2).font(.caption2.weight(.bold))
-                        Text(item.0).font(.caption2.weight(.bold))
-                    }
-                    .foregroundColor(foreground.opacity(0.62))
-                    Text(item.1)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(foreground)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                }
-            }
-            if let title = viewModel.contentTitle, !title.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "music.note").font(.caption2.weight(.bold))
-                        Text("当前").font(.caption2.weight(.bold))
-                    }
-                    .foregroundColor(foreground.opacity(0.62))
-                    Text(title)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(foreground)
-                        .lineLimit(3)
-                        .minimumScaleFactor(0.8)
-                }
-            }
+        let drawerFill = isLightBackground
+            ? Color.white.opacity(0.66)
+            : Color(red: 0.045, green: 0.065, blue: 0.10).opacity(0.56)
+        return HStack {
             Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.2).font(.caption2.weight(.bold))
+                            Text(item.0).font(.caption2.weight(.bold))
+                        }
+                        .foregroundColor(foreground.opacity(0.62))
+                        Text(item.1)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(foreground)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                if let title = viewModel.contentTitle, !title.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "music.note").font(.caption2.weight(.bold))
+                            Text("当前").font(.caption2.weight(.bold))
+                        }
+                        .foregroundColor(foreground.opacity(0.62))
+                        Text(title)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(foreground)
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                if viewModel.displayMainTrack != nil || !viewModel.displayOverlays.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.caption2.weight(.bold))
+                            Text("显示优先级").font(.caption2.weight(.bold))
+                        }
+                        .foregroundColor(foreground.opacity(0.62))
+                        Text(prioritySummaryText)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(foreground)
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 184, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                        .fill(drawerFill))
+                    .overlay(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
+                        .strokeBorder(chipStroke, lineWidth: 1)))
+            .shadow(color: .black.opacity(isLightBackground ? 0.16 : 0.34), radius: 18, y: 6)
         }
-        .padding(13)
-        .frame(width: 178, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: ViceRadius.card, style: .continuous)
-                    .strokeBorder(chipStroke, lineWidth: 1)))
+        .padding(.trailing, (isPhone ? windowInsets.right : 0) + 16)
+        .padding(.top, (isPhone ? windowInsets.top : systemTopInset) + 64)
+        .padding(.bottom, (isPhone ? windowInsets.bottom : 0) + 96)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-        .padding(.trailing, 20)
-        .padding(.vertical, 96)
         .allowsHitTesting(false)
-        .transition(.opacity)
+    }
+
+    /// 抽屉里的显示优先级摘要（主画面 / 叠加条，供验收一眼确认三路状态）。
+    private var prioritySummaryText: String {
+        let mainText = viewModel.displayMainTrack?.displayName ?? "无"
+        let overlayText = viewModel.displayOverlays.isEmpty
+            ? "无"
+            : viewModel.displayOverlays
+                .map { $0.track == .npc ? "\($0.sourceLabel)" : $0.sourceLabel }
+                .joined(separator: "、")
+        return "主画面：\(mainText)\n叠加条：\(overlayText)"
     }
 
     private func bottomRightControl(size: CGSize) -> some View {
@@ -1305,10 +1457,7 @@ struct ContentView: View {
         let insets = windowInsets
         // 居中布局且台名已移入顶栏胶囊时，主体不再重复显示台标列（与 iPad 横屏居中一致）。
         let compactChrome = size.width < 560
-        let showsStationInCapsule: Bool = {
-            guard centeredLayout, !compactChrome else { return false }
-            return displayStationZH != nil || displayStationEN != nil
-        }()
+        let showsStationInCapsule = false
         // iPhone 底部菜单展开时隐藏主体台标块，把高度留给菜单与当前句。
         let showStation = !focusMode && !(phone && menuVisible) && !showsStationInCapsule
         let phoneStationWidth: CGFloat = phoneLandscape

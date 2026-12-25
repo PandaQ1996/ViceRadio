@@ -12,6 +12,10 @@ struct DiagnosticsView: View {
     @State private var showShare = false
     @State private var showClearConfirm = false
     @State private var showFeedback = false
+    /// 0.2.6：显示优先级内部调参面板（折叠区，默认收起；改完即时生效，不为调参发版）。
+    @State private var priorityConfig = DisplayPriorityConfig.default
+    @State private var priorityTrack: DisplayTrack = .radio
+    @State private var showPriorityTuning = false
 
     init(log: DiagnosticLog) {
         _log = ObservedObject(wrappedValue: log)
@@ -21,6 +25,7 @@ struct DiagnosticsView: View {
         ScrollView {
             VStack(spacing: 18) {
                 liveCard
+                priorityTuningCard
                 logCard
             }
             .padding(20)
@@ -45,6 +50,109 @@ struct DiagnosticsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("旧日志文件仍保留在 Documents/Diagnostics，仅清空预览并开始新文件。")
+        }
+    }
+
+    // MARK: - 0.2.6 显示优先级参数（内部）
+
+    /// 折叠区：三路（电台/警用/路人）各自的过期/宽限/提前退/保持/最短显示 + 确认帧数与间隔 + 恢复默认。
+    /// 数值写入 UserDefaults（settings.dp.*），ViewModel 每个评估 tick 读取，改完即时生效。
+    private var priorityTuningCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DisclosureGroup(isExpanded: $showPriorityTuning) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("轨道", selection: $priorityTrack) {
+                        ForEach(DisplayTrack.allCases) { track in
+                            Text(track.displayName).tag(track)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    ForEach(DisplayPrioritySettings.Field.allCases, id: \.self) { field in
+                        prioritySliderRow(
+                            title: DisplayPrioritySettings.title(for: field),
+                            value: priorityBinding(for: field),
+                            range: DisplayPrioritySettings.range(for: field),
+                            unit: "s", step: 0.1)
+                    }
+                    prioritySliderRow(
+                        title: "确认帧数",
+                        value: Binding(
+                            get: { Double(priorityConfig.confirmFrames) },
+                            set: { newValue in
+                                let range = DisplayPrioritySettings.confirmFramesRange
+                                priorityConfig.confirmFrames = min(max(Int(newValue.rounded()),
+                                                                      range.lowerBound),
+                                                                   range.upperBound)
+                                DisplayPrioritySettings.save(priorityConfig)
+                            }),
+                        range: Double(DisplayPrioritySettings.confirmFramesRange.lowerBound)...Double(DisplayPrioritySettings.confirmFramesRange.upperBound),
+                        unit: " 帧", step: 1)
+                    prioritySliderRow(
+                        title: "确认间隔",
+                        value: Binding(
+                            get: { priorityConfig.confirmInterval },
+                            set: { newValue in
+                                priorityConfig.confirmInterval = newValue
+                                DisplayPrioritySettings.save(priorityConfig)
+                            }),
+                        range: DisplayPrioritySettings.confirmIntervalRange,
+                        unit: "s", step: 0.05)
+                    HStack(spacing: 12) {
+                        Text(DisplayPrioritySettings.isDefault(priorityConfig)
+                             ? "当前为默认参数（0.2.6 参数表）"
+                             : "当前为自定义参数（改完即时生效，无需重启识别）")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer(minLength: 0)
+                        Button("恢复默认") {
+                            DisplayPrioritySettings.reset()
+                            priorityConfig = DisplayPrioritySettings.load()
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                    Text("过期 / 宽限 / 保持 / 最短显示越大越稳但切得慢；确认帧数/间隔越小升级越快但单帧误识别更容易上主画面。叠加条永远比主画面提前退。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.top, 10)
+            } label: {
+                Label("显示优先级参数（内部）", systemImage: "slider.horizontal.3")
+                    .font(.headline)
+            }
+        }
+        .padding(20)
+        .viceCard()
+        .onAppear { priorityConfig = DisplayPrioritySettings.load() }
+    }
+
+    private func priorityBinding(for field: DisplayPrioritySettings.Field) -> Binding<Double> {
+        Binding(
+            get: {
+                DisplayPrioritySettings.value(
+                    of: priorityConfig.config(for: priorityTrack), field: field)
+            },
+            set: { newValue in
+                var trackConfig = priorityConfig.config(for: priorityTrack)
+                DisplayPrioritySettings.setValue(newValue, of: field, in: &trackConfig)
+                priorityConfig.set(trackConfig, for: priorityTrack)
+                DisplayPrioritySettings.save(priorityConfig)
+            })
+    }
+
+    private func prioritySliderRow(title: String, value: Binding<Double>,
+                                   range: ClosedRange<Double>, unit: String,
+                                   step: Double) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(step < 1
+                     ? String(format: "%.2f%@", value.wrappedValue, unit)
+                     : String(format: "%.0f%@", value.wrappedValue, unit))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
         }
     }
 
