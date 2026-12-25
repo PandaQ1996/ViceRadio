@@ -54,6 +54,32 @@ struct DownloadResumePolicy: Equatable {
     static func validateTotalLength(_ total: Int64, expectedBytes: Int64) -> Bool {
         total <= 0 || total == expectedBytes
     }
+
+    // MARK: - 0.2.5 熄屏 / 切后台自动恢复、重试与续传（纯状态判定，供下载器与测试共用）
+
+    /// 任务中断到达时 App 已不在前台（熄屏/切后台）→ 按系统挂起处理：
+    /// 不计失败、保留已下分片，等回前台自动续传。
+    static func shouldSuspendOnInterruption(appActive: Bool) -> Bool {
+        !appActive
+    }
+
+    /// 回前台后是否应自动续传（未取消、未完成都应继续，无论之前停在哪一档）。
+    static func shouldAutoResumeOnForeground(cancelled: Bool, completed: Bool) -> Bool {
+        !cancelled && !completed
+    }
+
+    /// 失败步进是否还能再降级重试（耗尽后停止自动重试，保留分片等用户点重试）。
+    static func shouldRetryOnFailure(failureStep: Int, maxFailureSteps: Int) -> Bool {
+        failureStep < maxFailureSteps
+    }
+
+    /// 失败步进推进：收到新字节（有进展）即归零，否则 +1 进入下一降级档。
+    static func nextFailureStep(current: Int, madeProgress: Bool,
+                                maxFailureSteps: Int) -> Int {
+        if madeProgress { return 0 }
+        return min(current + 1, maxFailureSteps + 1)
+    }
+
 }
 
 /// 0.2.4：下载中断/网络错误的统一中文说明（避免界面直接露出英文系统文案）。

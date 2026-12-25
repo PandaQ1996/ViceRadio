@@ -6,6 +6,9 @@ struct SettingsView: View {
     @EnvironmentObject private var viewModel: SubtitleViewModel
     @EnvironmentObject private var resourcePackManager: ResourcePackManager
     @State private var showOnboarding = false
+    /// 0.2.5：设置页手动检查更新（启动静默检测保留在 ContentView）。
+    @StateObject private var updateChecker = AppUpdateChecker()
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Form {
@@ -253,24 +256,8 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section("识别源与频道筛选") {
-                Picker("识别源", selection: $settings.recognitionSource) {
-                    ForEach(RecognitionSource.allCases) { source in
-                        Text(source.displayName).tag(source)
-                    }
-                }
-                Picker("频道筛选", selection: $settings.stationFilterEN) {
-                    Text("全部频道").tag(String?.none)
-                    ForEach(StationNames.filterableStations, id: \.self) { station in
-                        Text(StationNames.chineseName(for: station)
-                             .map { "\($0)（\(station)）" } ?? station)
-                            .tag(String?.some(station))
-                    }
-                }
-                Text("识别源选「警用无线电」时只认警用对讲（需先开启并下载警用库）；选「基础资源包」时不挂载警用库。频道筛选默认全部，选定后只显示该频道字幕，其它频道与警用对讲会被过滤。识别中切换即时生效。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            }
+            // 0.2.5：删除「识别源与频道筛选」——被动识别是游戏播什么就认什么，筛选只会漏；
+            // 设置对象强制回到全部/不筛选（见 AppSettings.init），不再提供入口。
 
             Section("麦克风模式（识别慢/漏认先看这里）") {
                 Label("选「宽谱」，不要选「语音隔离」", systemImage: "mic.fill")
@@ -336,6 +323,27 @@ struct SettingsView: View {
 
             Section("关于") {
                 LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-")
+                // 0.2.5：手动检查更新（启动时静默检测保留）；有新版弹窗跳 Gitee 直链，不强制不热更新。
+                Button {
+                    updateChecker.checkManually()
+                } label: {
+                    HStack {
+                        Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if updateChecker.isChecking {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(updateChecker.isChecking)
+                if let message = updateChecker.manualMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                Text("启动时也会静默检查一次；有新版仅弹窗提示，点「前往下载」跳转 Gitee 直链 IPA 覆盖安装，不强制、不自动下载、不热更新。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
                 LabeledContent("系统要求", value: "iOS / iPadOS 16.0+")
                 LabeledContent("安装方式", value: "未签名 IPA + TrollStore")
                 Text("麦克风音频仅在本机用于识别，不上传。识别核心将移植开源项目 cuicui-V5/gtavi-radio-zh-android 的 C++ 指纹引擎。")
@@ -352,6 +360,16 @@ struct SettingsView: View {
             // 显式注入，避免个别 iPadOS 16 场景 sheet 未继承环境对象导致引导空白/无响应。
             OnboardingView()
                 .environmentObject(settings)
+        }
+        // 0.2.5：手动检查到新版时，与启动提示同一个弹窗（前往下载 = Gitee 直链）。
+        .alert(item: $updateChecker.prompt) { info in
+            Alert(
+                title: Text("发现新版本 \(info.version)"),
+                message: Text("当前版本 \(AppUpdateChecker.currentVersion)，最新版 \(info.version) 已发布。\n点「前往下载」打开 Gitee 直链下载安装包（IPA），用 TrollStore 或自签工具覆盖安装即可，数据与资源包保留。\n不强制更新，也不会自动下载或热更新。"),
+                primaryButton: .default(Text("前往下载")) {
+                    openURL(info.downloadURL)
+                },
+                secondaryButton: .cancel(Text("稍后")))
         }
     }
 }
@@ -388,7 +406,6 @@ struct GuideView: View {
                 guideRow("arrow.down.circle", "资源包页点「下载」即可，下载中可暂停/继续，支持断点续传；锁屏/切后台会自动挂起并保留已下部分，回到前台自动续传（建议用 Wi-Fi）。")
                 guideRow("shield.lefthalf.filled", "警用对讲库默认关闭：先打开「启用警用对讲库」开关，再下载警用对讲库（约 1.83 GiB，预留约 4.5 GB 空间）。")
                 guideRow("square.and.arrow.down", "已有资源包 zip 文件时不用重新下载：资源包页点「从文件导入」，选择 base_packs.zip 或 police_pack.zip，校验通过后自动解压。")
-                guideRow("line.3.horizontal.decrease.circle", "识别源与频道筛选：主界面功能栏或设置里可切换识别源（全部/基础资源包/警用无线电），也可只看指定频道，默认全部频道。")
             }
 
             Section("出问题时") {

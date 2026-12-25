@@ -58,10 +58,11 @@ struct ContentView: View {
         insets.top + 56
     }
 
-    /// iPhone 底部菜单高度（0.2.3）：竖屏纵向卡片约 368pt，横屏两行紧凑条约 116pt。
+    /// iPhone 底部菜单高度（0.2.3）：竖屏纵向卡片约 368pt；
+    /// 0.2.5 横屏改为三行紧凑条（音源切换/开始/入口、电平/字号/深浅/主题、音源说明/匹配状态）约 138pt。
     private func phoneMenuHeight(_ size: CGSize) -> CGFloat {
         if size.width > size.height {
-            return min(size.height * 0.34, 116)
+            return min(size.height * 0.40, 138)
         }
         return min(size.height * 0.56, 368)
     }
@@ -639,19 +640,20 @@ struct ContentView: View {
                         guard centeredLayout, !compact else { return false }
                         return displayStationZH != nil || displayStationEN != nil
                     }()
-                    if !compact, !showsStationInCapsule {
-                        // 0.2.2（pan 反馈 1）：浅底电台不再用近黑 heavy 字 + 黑阴影
-                        // （浅底上黑字加黑晕会糊成「黑一坨」）；浅底改用深灰 semibold
-                        // 且不加黑阴影，深底保持白字粗体加柔和投影。
+                    // 0.2.5：iPhone 竖屏同样显示「Vice Radio」标题（原先窄屏只剩声波图标，
+                    // 与横屏待机截图不一致）；字重深浅底/专注模式统一 semibold，
+                    // 不再出现专注模式里一坨粗黑体，深底只保留柔和投影。
+                    if (!compact || phone), !showsStationInCapsule {
                         Text("Vice Radio")
-                            .font(.system(size: 17, weight: isLightBackground ? .semibold : .heavy))
+                            .font(.system(size: phone ? 15 : 17, weight: .semibold))
                             .tracking(0.2)
                             .foregroundColor(isLightBackground
                                 ? Color(red: 0.16, green: 0.16, blue: 0.20) : .white)
                             .shadow(color: .black.opacity(isLightBackground ? 0.0 : 0.45),
                                     radius: 4, y: 1)
                             .lineLimit(1)
-                            .fixedSize()
+                            .minimumScaleFactor(phone ? 0.8 : 1)
+                            .fixedSize(horizontal: !phone, vertical: true)
                     }
                     if centeredLayout, !compact, showsStationInCapsule {
                         capsuleStationMark(height: 30)
@@ -1696,29 +1698,32 @@ struct ContentView: View {
         let phone = isPhone
         let compact = size.width < 760
         let landscapePhone = phone && size.width > size.height
+        // 0.2.5：分型与入口文案收口到 MainMenuSpec（纯逻辑，自动化测试保证各分型都含音源切换与 Xbox 入口且不裁切）。
+        let spec = MainMenuSpec.spec(width: size.width, isPhone: phone,
+                                     isLandscape: size.width > size.height)
         return Group {
-            if landscapePhone {
+            if spec.variant == .phoneLandscape {
                 phoneLandscapeMenu
-            } else if phone {
+            } else if spec.variant == .phonePortrait {
                 phonePortraitMenu
-            } else if compact {
+            } else if spec.variant == .padCompact {
                 // 小窗堆叠：每行只放得下的内容，按钮不挤出屏幕。
                 VStack(spacing: 12) {
                     audioSourceControl(compact: true)
                     HStack(spacing: 10) {
                         startButton(compact: true)
                         Spacer(minLength: 0)
-                        menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
-                        menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                        menuLink(icon: "shippingbox", label: spec.linkLabels[0]) { ResourcePackView() }
+                        menuLink(icon: "waveform.path.ecg", label: spec.linkLabels[1]) {
                             DiagnosticsView(log: viewModel.diagnosticLog)
                         }
-                        menuLink(icon: "gamecontroller", label: "Xbox") { XboxP0View() }
-                        menuLink(icon: "gearshape", label: "设置") { SettingsView() }
+                        menuLink(icon: "gamecontroller", label: spec.linkLabels[2]) { XboxP0View() }
+                        menuLink(icon: "gearshape", label: spec.linkLabels[3]) { SettingsView() }
                     }
                     levelMeterRow
                     fontSliderRow(compact: true)
                     HStack(spacing: 12) {
-                        appearancePicker(width: 168)
+                        appearancePicker(width: 200)
                         Spacer(minLength: 0)
                         themeCircles(diameter: 24)
                     }
@@ -1726,17 +1731,20 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
+                // 0.2.5（真机反馈 1）：iPad 宽屏（横屏）原先缺「麦克风 / Xbox 串流」切换，
+                // 只能点「开始识别」走默认麦克风；补回与竖屏（窄窗）一致的音源分段控件与说明。
                 VStack(spacing: 14) {
+                    audioSourceControl(compact: false)
                     HStack(spacing: 18) {
                         startButton(compact: false)
                         levelMeterRow
                         Spacer(minLength: 8)
-                        menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
-                        menuLink(icon: "waveform.path.ecg", label: "诊断") {
+                        menuLink(icon: "shippingbox", label: spec.linkLabels[0]) { ResourcePackView() }
+                        menuLink(icon: "waveform.path.ecg", label: spec.linkLabels[1]) {
                             DiagnosticsView(log: viewModel.diagnosticLog)
                         }
-                        menuLink(icon: "gamecontroller", label: "Xbox 串流") { XboxP0View() }
-                        menuLink(icon: "gearshape", label: "设置") { SettingsView() }
+                        menuLink(icon: "gamecontroller", label: spec.linkLabels[2]) { XboxP0View() }
+                        menuLink(icon: "gearshape", label: spec.linkLabels[3]) { SettingsView() }
                     }
                     HStack(spacing: 18) {
                         fontSliderRow(compact: false)
@@ -1776,7 +1784,8 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             fontSliderRow(compact: true)
             HStack(spacing: 10) {
-                appearancePicker(width: 150)
+                // 0.2.5：宽度 150→180，避免「跟随系统」被截成「跟随…」。
+                appearancePicker(width: 180)
                 Spacer(minLength: 0)
                 themeCircles(diameter: 22)
             }
@@ -1785,9 +1794,10 @@ struct ContentView: View {
         }
     }
 
-    /// 0.2.3 iPhone 横屏菜单：两行紧凑条，利用横向空间，只占约 116pt 高度。
+    /// 0.2.5 iPhone 横屏菜单：三行紧凑条（约 138pt），与竖屏信息对齐——
+    /// 含音源切换、音源说明、暂未匹配行；各控件给定宽度，不再挤出右边缘。
     private var phoneLandscapeMenu: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Picker("音频源", selection: $settings.audioInputChoice) {
                     ForEach(AudioInputChoice.allCases) { choice in
@@ -1795,7 +1805,7 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 176)
+                .frame(width: 150)
                 .disabled(viewModel.isRecognizing || viewModel.isPreparing)
                 startButton(compact: true)
                 Spacer(minLength: 0)
@@ -1806,12 +1816,22 @@ struct ContentView: View {
                 menuLink(icon: "gamecontroller", label: "Xbox") { XboxP0View() }
                 menuLink(icon: "gearshape", label: "设置") { SettingsView() }
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 levelMeterRow
-                fontSliderRow(compact: true)
-                appearancePicker(width: 150)
-                themeCircles(diameter: 22)
+                fontSliderRow(compact: true, width: 160)
+                appearancePicker(width: 156)
+                themeCircles(diameter: 20)
                 Spacer(minLength: 0)
+            }
+            HStack(spacing: 10) {
+                Text(audioSourceHint)
+                    .font(.caption2)
+                    .foregroundColor(foreground.opacity(0.68))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                matchMetaRow
+                    .layoutPriority(1)
             }
         }
     }
@@ -1865,6 +1885,15 @@ struct ContentView: View {
         }
     }
 
+    /// 当前音源说明（竖屏菜单、iPad 宽屏菜单与 iPhone 横屏底部第三行共用同一文案）。
+    private var audioSourceHint: String {
+        isXboxStartMode
+            ? (isPhone
+               ? "Xbox 串流：只取主机音频（设备不出声、不显示画面）；使用固定识别参数。未连接时点下方「连接 Xbox 并开始识别」。"
+               : "Xbox 串流：只取主机音频（设备不出声、不显示画面）；使用固定识别参数，麦克风参数不生效。未连接时点下方「连接 Xbox 并开始识别」。")
+            : "麦克风：用设备聆听电视/音箱外放；灵敏度与麦克风参数生效。"
+    }
+
     /// 待机页开始按钮上方分段控件：麦克风 / Xbox 串流（默认麦克风，记住上次选择）。
     private func audioSourceControl(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1888,11 +1917,7 @@ struct ContentView: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(isXboxStartMode
-                 ? (isPhone
-                    ? "Xbox 串流：只取主机音频（设备不出声、不显示画面）；使用固定识别参数。未连接时点下方「连接 Xbox 并开始识别」。"
-                    : "Xbox 串流：只取主机音频（设备不出声、不显示画面）；使用固定识别参数，麦克风参数不生效。未连接时点下方「连接 Xbox 并开始识别」。")
-                 : "麦克风：用设备聆听电视/音箱外放；灵敏度与麦克风参数生效。")
+            Text(audioSourceHint)
                 .font(.caption)
                 .foregroundColor(foreground.opacity(0.68))
                 .lineLimit(2)
@@ -2014,15 +2039,16 @@ struct ContentView: View {
         }
     }
 
-    private func fontSliderRow(compact: Bool) -> some View {
+    private func fontSliderRow(compact: Bool, width: CGFloat? = nil) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "textformat.size.smaller")
                 .foregroundColor(foregroundDim)
             Slider(value: $settings.fontSize, in: AppSettings.fontSizeRange, step: 1)
                 // 滑杆接主题色（7），浅底用压暗色保轨道对比。
                 .tint(accentOnBackground)
-                .frame(width: compact ? nil : 220)
-                .frame(maxWidth: compact ? .infinity : nil)
+                // 0.2.5：横屏菜单给固定宽度（width），不再无限拉伸挤出面板右边缘。
+                .frame(width: width ?? (compact ? nil : 220))
+                .frame(maxWidth: width == nil && compact ? .infinity : nil)
             Image(systemName: "textformat.size.larger")
                 .foregroundColor(foregroundDim)
             Text("\(Int(settings.fontSize))")
@@ -2106,7 +2132,7 @@ struct ContentView: View {
                 Text(label).font(.caption.weight(.semibold))
             }
             .foregroundColor(foreground)
-            .frame(width: 62, height: 52)
+            .frame(width: MainMenuSpec.linkItemWidth, height: MainMenuSpec.linkHeight)
             .background(
                 RoundedRectangle(cornerRadius: ViceRadius.control, style: .continuous)
                     .fill(chipFill)
@@ -2344,8 +2370,10 @@ private struct SubtitlePanelView: View, Equatable {
                     .frame(height: lyricHeight)
             } else if let currentLine {
                 // 专注模式/小高度窗口：只显示当前句，保完整不裁切。
+                // 0.2.5（真机反馈 2）：专注模式间奏时原先整句压到 0.5，灰得比左上角白字暗；
+                // 提亮到 0.86（普通模式保持 0.5 的弱化层次）。
                 subtitleText(for: currentLine, isCurrent: true)
-                    .opacity(isGap ? 0.5 : 1)
+                    .opacity(isGap ? (focusMode ? 0.86 : 0.5) : 1)
                     .animation(.easeInOut(duration: 0.35), value: isGap)
                     .id(currentLine.id)
                     .transition(.opacity)
@@ -2709,7 +2737,9 @@ private struct SubtitlePanelView: View, Equatable {
                     .minimumScaleFactor(isCurrent ? currentLineScaleFloor : 1)
                     .lineSpacing(fontSize * 0.16)
                     .multilineTextAlignment(textAlignment)
-                    .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
+                    // 0.2.5：专注模式中英文歌词一起提亮（英文行 0.88 → 0.96），与左上角白字同亮度级别。
+                    .foregroundColor(foreground.opacity(
+                        isCurrent ? (focusMode ? 0.96 : 0.88) : 0.8))
             }
         }
         .fixedSize(horizontal: false, vertical: true)

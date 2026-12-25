@@ -2785,7 +2785,9 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
 
     private func resumeFromBackground() {
         lock.lock()
-        let shouldResume = suspended && !completed && !cancelled
+        let wasSuspended = suspended
+        let shouldResume = wasSuspended && DownloadResumePolicy.shouldAutoResumeOnForeground(
+            cancelled: cancelled, completed: completed)
         if shouldResume { suspended = false }
         lock.unlock()
         guard shouldResume else { return }
@@ -2998,7 +3000,12 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         }
         received += Int64(chunk.count)
         // 0.2.4：有实际新字节说明链路可用，失败步进归零（长下载不会被累计失败误判耗尽）。
-        if failureStep > 0, received > attemptStartBytes { failureStep = 0 }
+        // 0.2.5：步进归零规则收口到 DownloadResumePolicy，与自动化测试共用。
+        if failureStep > 0, received > attemptStartBytes {
+            failureStep = DownloadResumePolicy.nextFailureStep(
+                current: failureStep, madeProgress: true,
+                maxFailureSteps: Self.maxFailureSteps)
+        }
         if received > pack.bytes {
             task?.cancel()
             finish(.failure(NSError(
@@ -3049,7 +3056,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         }
         if let error {
             // 0.2.4：若回调到达时 App 已不在前台（熄屏/切后台），改为挂起而不是报错/耗重试。
-            if !Self.isAppActive() {
+            if DownloadResumePolicy.shouldSuspendOnInterruption(appActive: Self.isAppActive()) {
                 suspendForBackground()
                 return
             }
@@ -3061,8 +3068,11 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
                 finish(.success(received))
                 return
             }
-            if failureStep < Self.maxFailureSteps {
-                failureStep += 1
+            if DownloadResumePolicy.shouldRetryOnFailure(
+                failureStep: failureStep, maxFailureSteps: Self.maxFailureSteps) {
+                failureStep = DownloadResumePolicy.nextFailureStep(
+                    current: failureStep, madeProgress: false,
+                    maxFailureSteps: Self.maxFailureSteps)
                 DiagnosticLog.shared.logPack(
                     "\(pack.displayName) 下载中断（\(ns.code) \(error.localizedDescription)），"
                     + "已下 \(max(received, currentOnDiskBytes()))/\(pack.bytes) 字节，"

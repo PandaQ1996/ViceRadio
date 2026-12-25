@@ -1,9 +1,10 @@
 import Foundation
 import CryptoKit
 
-// 0.2.4 关键路径自动化测试（无 XCTest / 无模拟器依赖，macOS runner 上直接编译运行）。
-// 覆盖：默认识别引擎、资源包下载续传与校验、警用包/基础包目录替换回滚、manifest 验签与防降级、
-// 启动更新检查的版本解析。由 scripts/run_critical_tests.sh 在每次构建（含 CI 发版构建）前自动执行。
+// 0.2.5 关键路径自动化测试（无 XCTest / 无模拟器依赖，macOS runner 上直接编译运行）。
+// 覆盖：默认识别引擎、资源包下载续传/校验与熄屏切后台恢复重试、警用包/基础包目录替换回滚、
+// manifest 验签与防降级、启动与手动更新检查、菜单栏完整与 Xbox 入口不裁切、NPC 浮层默认开、
+// 版本号与 project.yml/README 一致。由 scripts/run_critical_tests.sh 在每次构建（含 CI 发版构建）前自动执行。
 
 var passed = 0
 var failed = 0
@@ -326,6 +327,200 @@ do {
 } catch {
     failed += 1
     print("[FAIL] 更新检查测试异常：\(error)")
+}
+
+// MARK: - 6. 0.2.5：菜单栏完整、Xbox 入口不被裁切
+
+struct MenuCase {
+    let name: String
+    let width: CGFloat
+    let isPhone: Bool
+    let isLandscape: Bool
+    let safeInset: CGFloat
+}
+
+do {
+    let cases: [MenuCase] = [
+        MenuCase(name: "iPhone 竖屏 375（SE/迷你）", width: 375, isPhone: true, isLandscape: false, safeInset: 0),
+        MenuCase(name: "iPhone 竖屏 393", width: 393, isPhone: true, isLandscape: false, safeInset: 0),
+        MenuCase(name: "iPhone Plus/Max 竖屏 430", width: 430, isPhone: true, isLandscape: false, safeInset: 0),
+        MenuCase(name: "iPhone 横屏 667（SE）", width: 667, isPhone: true, isLandscape: true, safeInset: 0),
+        MenuCase(name: "iPhone 横屏 852", width: 852, isPhone: true, isLandscape: true, safeInset: 59),
+        MenuCase(name: "iPhone 横屏 932（Pro Max）", width: 932, isPhone: true, isLandscape: true, safeInset: 59),
+        MenuCase(name: "iPad 窄窗/侧拉 507", width: 507, isPhone: false, isLandscape: false, safeInset: 0),
+        MenuCase(name: "iPad mini 竖屏 744", width: 744, isPhone: false, isLandscape: false, safeInset: 0),
+        MenuCase(name: "iPad 竖屏 820", width: 820, isPhone: false, isLandscape: false, safeInset: 0),
+        MenuCase(name: "iPad 横屏 1024", width: 1024, isPhone: false, isLandscape: true, safeInset: 0),
+        MenuCase(name: "iPad mini 横屏 1133", width: 1133, isPhone: false, isLandscape: true, safeInset: 0),
+        MenuCase(name: "iPad Pro 11 横屏 1194", width: 1194, isPhone: false, isLandscape: true, safeInset: 0),
+        MenuCase(name: "iPad Pro 12.9 横屏 1366", width: 1366, isPhone: false, isLandscape: true, safeInset: 0)
+    ]
+    for c in cases {
+        let spec = MainMenuSpec.spec(width: c.width, isPhone: c.isPhone, isLandscape: c.isLandscape)
+        let rows = spec.rows
+        check(rows.contains { $0.contains(.links) },
+              "菜单栏完整：\(c.name) 含资源包/诊断/Xbox/设置入口行")
+        check(spec.linkLabels.count == 4 && spec.hasXboxLink,
+              "菜单栏完整：\(c.name) 链接含 Xbox 入口（\(spec.linkLabels.joined(separator: "/"))）")
+        check(rows.contains { $0.contains(.audioSource) },
+              "菜单栏完整：\(c.name) 含麦克风 / Xbox 串流切换")
+        check(spec.fits(screenWidth: c.width, safeInsets: c.safeInset),
+              "菜单栏完整：\(c.name) 菜单估算宽 \(Int(spec.requiredCardWidth))pt 不超过可用宽（Xbox 入口不被裁切）")
+    }
+
+    // 0.2.5 真机反馈 1：iPad 横屏（宽屏分型）必须有音源切换；竖屏（窄窗分型）同样有。
+    let padLandscape = MainMenuSpec.spec(width: 1133, isPhone: false, isLandscape: true)
+    checkEqual(padLandscape.variant, .padWide, "菜单栏完整：iPad mini 横屏走宽屏分型")
+    check(padLandscape.rows.contains { $0.contains(.audioSource) },
+          "菜单栏完整：iPad 横屏宽屏菜单含麦克风 / Xbox 串流切换（修复真机反馈 1）")
+    let padPortrait = MainMenuSpec.spec(width: 744, isPhone: false, isLandscape: false)
+    checkEqual(padPortrait.variant, .padCompact, "菜单栏完整：iPad mini 竖屏走窄窗分型")
+    check(padPortrait.rows.contains { $0.contains(.audioSource) },
+          "菜单栏完整：iPad 竖屏窄窗菜单含麦克风 / Xbox 串流切换")
+
+    // iPhone 横竖屏一致（真机反馈 3）：横屏同时有音源说明与「暂无匹配」行，竖屏同样有标题/未截断的深浅色。
+    let phoneLandscape = MainMenuSpec.spec(width: 852, isPhone: true, isLandscape: true)
+    check(phoneLandscape.rows.contains { $0.contains(.audioHint) },
+          "菜单栏完整：iPhone 横屏菜单含音源说明行（与竖屏一致）")
+    check(phoneLandscape.rows.contains { $0.contains(.matchMeta) },
+          "菜单栏完整：iPhone 横屏菜单含暂无匹配/字幕库状态行（与竖屏一致）")
+    let phonePortrait = MainMenuSpec.spec(width: 393, isPhone: true, isLandscape: false)
+    check(phonePortrait.rows.contains { $0.contains(.audioHint) }
+            || phonePortrait.rows.contains { $0.contains(.audioSource) },
+          "菜单栏完整：iPhone 竖屏菜单同样含音源切换与说明")
+    check(MainMenuSpec.minWidth(of: .appearance, variant: .phonePortrait) >= 156,
+          "菜单栏完整：深浅色分段控件最小宽 ≥156pt（跟随系统不截成“跟随…”）")
+} catch {
+    failed += 1
+    print("[FAIL] 菜单栏测试异常：\(error)")
+}
+
+// MARK: - 7. 0.2.5：NPC 浮层默认开
+
+checkEqual(OverlayDefaults.npcOverlayEnabled(stored: nil), true,
+           "NPC 浮层：首次安装未保存时默认开启")
+checkEqual(OverlayDefaults.npcOverlayEnabled(stored: "corrupted"), true,
+           "NPC 浮层：非布尔脏值回落默认开启")
+checkEqual(OverlayDefaults.npcOverlayEnabled(stored: true), true,
+           "NPC 浮层：用户显式开启保持开启")
+checkEqual(OverlayDefaults.npcOverlayEnabled(stored: false), false,
+           "NPC 浮层：用户显式关闭时尊重关闭")
+checkEqual(OverlayDefaults.npcOverlayKey, "settings.npcOverlayEnabled",
+           "NPC 浮层：持久化键与 AppSettings 一致")
+
+// MARK: - 8. 0.2.5：熄屏 / 切后台后下载自动恢复、重试并续传
+
+check(DownloadResumePolicy.shouldSuspendOnInterruption(appActive: false),
+      "后台续传：App 不在前台时任务中断 → 挂起保留分片，不算失败")
+check(!DownloadResumePolicy.shouldSuspendOnInterruption(appActive: true),
+      "后台续传：App 在前台时任务中断 → 走正常失败重试/降级")
+check(DownloadResumePolicy.shouldAutoResumeOnForeground(cancelled: false, completed: false),
+      "后台续传：回前台未取消未完成 → 自动续传")
+check(!DownloadResumePolicy.shouldAutoResumeOnForeground(cancelled: true, completed: false),
+      "后台续传：已取消任务回前台不自动续传")
+check(!DownloadResumePolicy.shouldAutoResumeOnForeground(cancelled: false, completed: true),
+      "后台续传：已完成任务回前台不重复续传")
+check(DownloadResumePolicy.shouldRetryOnFailure(failureStep: 0, maxFailureSteps: 2),
+      "后台续传：第 0 次失败后仍自动降级重试")
+check(DownloadResumePolicy.shouldRetryOnFailure(failureStep: 1, maxFailureSteps: 2),
+      "后台续传：第 1 次失败后仍自动降级重试")
+check(!DownloadResumePolicy.shouldRetryOnFailure(failureStep: 2, maxFailureSteps: 2),
+      "后台续传：重试步进耗尽后停止自动重试并保留分片")
+checkEqual(DownloadResumePolicy.nextFailureStep(current: 1, madeProgress: true, maxFailureSteps: 2), 0,
+           "后台续传：收到新字节（有进展）失败步进归零")
+checkEqual(DownloadResumePolicy.nextFailureStep(current: 0, madeProgress: false, maxFailureSteps: 2), 1,
+           "后台续传：无进展失败步进 +1 进入下一降级档")
+checkEqual(DownloadResumePolicy.nextFailureStep(current: 2, madeProgress: false, maxFailureSteps: 2), 3,
+           "后台续传：步进不超过 max+1")
+
+// 熄屏挂起 → 回前台：失败步进未被消耗，仍从既有字节按源能力续传。
+do {
+    var failureStep = 0
+    var existing: Int64 = 4096
+    let suspended = DownloadResumePolicy.shouldSuspendOnInterruption(appActive: false)
+    if !suspended { failureStep = DownloadResumePolicy.nextFailureStep(current: failureStep, madeProgress: false, maxFailureSteps: 2) }
+    checkEqual(failureStep, 0, "后台续传场景：熄屏挂起不消耗失败步进")
+    checkEqual(rangePolicy.mode(stage: failureStep, existing: existing), .range,
+               "后台续传场景：回前台支持 Range 的源从断点 Range 续传")
+    checkEqual(giteePolicy.mode(stage: failureStep, existing: existing), .plainSkip,
+               "后台续传场景：回前台忽略 Range 的源丢前缀续写")
+    // 续传收到新字节 → 重置步进；随后一次真失败 → 进入下一档（从 0 重下）。
+    failureStep = DownloadResumePolicy.nextFailureStep(current: 1, madeProgress: true, maxFailureSteps: 2)
+    existing = 8192
+    checkEqual(failureStep, 0, "后台续传场景：有进展后步进归零")
+    checkEqual(rangePolicy.mode(stage: 0, existing: existing), .range,
+               "后台续传场景：继续用 Range 从最新断点续传")
+    failureStep = DownloadResumePolicy.nextFailureStep(current: 0, madeProgress: false, maxFailureSteps: 2)
+    checkEqual(failureStep, 1, "后台续传场景：前台真失败进入第 1 档")
+    checkEqual(rangePolicy.mode(stage: failureStep, existing: existing), .plainSkip,
+               "后台续传场景：前台失败自动降级到丢前缀续写")
+}
+
+// MARK: - 9. 0.2.5：版本号与 Release 一致，且更新提示能查到新版
+
+do {
+    let repoRoot = CommandLine.arguments.count > 1
+        ? CommandLine.arguments[1]
+        : fm.currentDirectoryPath
+    func readText(_ rel: String) -> String? {
+        try? String(contentsOfFile: repoRoot + "/" + rel, encoding: .utf8)
+    }
+    checkEqual(AppVersion.marketing, "0.2.5", "版本一致：AppVersion.marketing 为 0.2.5")
+    checkEqual(AppVersion.build, "14", "版本一致：AppVersion.build 为 14")
+    if let project = readText("project.yml") {
+        check(project.contains("CFBundleShortVersionString: \"\(AppVersion.marketing)\""),
+              "版本一致：project.yml CFBundleShortVersionString = \(AppVersion.marketing)")
+        check(project.contains("CFBundleVersion: \"\(AppVersion.build)\""),
+              "版本一致：project.yml CFBundleVersion = \(AppVersion.build)")
+    } else {
+        check(false, "版本一致：可读取 project.yml", "路径 \(repoRoot)/project.yml 不存在")
+    }
+    if let readme = readText("README.md") {
+        check(readme.contains("当前版本 **\(AppVersion.marketing)**"),
+              "版本一致：README 当前版本为 \(AppVersion.marketing)")
+        check(readme.contains("| `v\(AppVersion.marketing)` |"),
+              "版本一致：README Release 表含 v\(AppVersion.marketing)")
+    } else {
+        check(false, "版本一致：可读取 README.md")
+    }
+
+    // 更新提示能查到新版：用实际版本号对照一份“仓库已有下一版”的 Release 列表。
+    let newerJSON = """
+    [{"tag_name":"v0.2.4","assets":[{"name":"ViceRadio-unsigned-0.2.4.ipa"}]},
+     {"tag_name":"v0.2.6","assets":[{"name":"ViceRadio-unsigned-0.2.6.ipa"}]}]
+    """
+    let newerData = Data(newerJSON.utf8)
+    let found = AppUpdateFeed.latest(fromReleasesData: newerData,
+                                     currentVersion: AppVersion.marketing)
+    checkEqual(found?.version ?? "", "0.2.6", "版本一致：当前版本启动检查能查到仓库更新版 0.2.6")
+    checkEqual(found?.downloadURL.absoluteString ?? "",
+               "https://gitee.com/PandaQ1996/ViceRadio/releases/download/v0.2.6/ViceRadio-unsigned-0.2.6.ipa",
+               "版本一致：更新提示下载按钮指向 Gitee 直链")
+    check(AppUpdateFeed.latest(fromReleasesData: newerData,
+                               currentVersion: AppVersion.marketing) != nil,
+          "版本一致：更新提示可展示新版（prompt 非空）")
+    let sameJSON = """
+    [{"tag_name":"v\(AppVersion.marketing)","assets":[{"name":"ViceRadio-unsigned-\(AppVersion.marketing).ipa"}]}]
+    """
+    check(AppUpdateFeed.latest(fromReleasesData: Data(sameJSON.utf8),
+                               currentVersion: AppVersion.marketing) == nil,
+          "版本一致：仓库与当前版本一致时不弹更新提示")
+
+    // 0.2.5 手动检查更新结果文案。
+    let upToDate = AppUpdateFeed.manualResultMessage(info: nil, reachable: true,
+                                                     current: AppVersion.marketing)
+    check(upToDate.contains("已是最新版本") && upToDate.contains(AppVersion.marketing),
+          "检查更新：手动检查到最新时提示已是最新版本")
+    let failMsg = AppUpdateFeed.manualResultMessage(info: nil, reachable: false,
+                                                    current: AppVersion.marketing)
+    check(failMsg.contains("检查更新失败"), "检查更新：手动检查网络失败时给出失败文案")
+    let newMsg = AppUpdateFeed.manualResultMessage(info: found, reachable: true,
+                                                   current: AppVersion.marketing)
+    check(newMsg.contains("发现新版本 0.2.6") && newMsg.contains("Gitee 直链"),
+          "检查更新：手动检查到新版时提示版本与下载方式")
+} catch {
+    failed += 1
+    print("[FAIL] 版本一致性测试异常：\(error)")
 }
 
 _ = try? fm.removeItem(at: testRoot)

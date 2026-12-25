@@ -14,8 +14,12 @@ xcrun --sdk macosx swiftc -O -o "$OUT_DIR/critical_tests" \
   "$ROOT/scripts/critical_path_tests/main.swift" \
   "$ROOT/ViceSubtitles/App/RecognitionEngineDefault.swift" \
   "$ROOT/ViceSubtitles/App/AppUpdateFeed.swift" \
+  "$ROOT/ViceSubtitles/App/AppVersion.swift" \
+  "$ROOT/ViceSubtitles/App/OverlayDefaults.swift" \
+  "$ROOT/ViceSubtitles/App/MainMenuSpec.swift" \
   "$ROOT/ViceSubtitles/Resources/DownloadResumePolicy.swift" \
   "$ROOT/ViceSubtitles/Resources/PackDirectoryInstaller.swift" \
   "$ROOT/ViceSubtitles/Resources/PackManifestSecurity.swift"
 
-"$OUT_DIR/critical_tests"
+# 传入仓库根目录：版本一致性测试读取 project.yml / README.md 对照 AppVersion。
+"$OUT_DIR/critical_tests" "$ROOT"

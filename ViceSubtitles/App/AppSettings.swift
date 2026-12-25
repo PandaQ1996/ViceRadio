@@ -459,11 +459,13 @@ final class AppSettings: ObservableObject {
             ?? Color(red: 0.16, green: 0.04, blue: 0.28)
         hasSeenOnboarding = defaults.bool(forKey: Keys.hasSeenOnboarding)
         autoImmersive = defaults.object(forKey: Keys.autoImmersive) as? Bool ?? true
-        recognitionSource = RecognitionSource(
-            rawValue: defaults.string(forKey: Keys.recognitionSource) ?? "") ?? .all
-        let storedFilter = defaults.string(forKey: Keys.stationFilterEN)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        stationFilterEN = (storedFilter?.isEmpty == false) ? storedFilter : nil
+        // 0.2.5：设置页删除「识别源与频道筛选」——被动识别是游戏播什么就认什么，筛选只会漏。
+        // 字段保留供既有调用读取，但强制回到「全部 / 不筛选」，并清掉旧版本可能保存过的筛选值，
+        // 避免旧数据继续把电台/频道滤掉。
+        defaults.removeObject(forKey: Keys.recognitionSource)
+        defaults.removeObject(forKey: Keys.stationFilterEN)
+        recognitionSource = .all
+        stationFilterEN = nil
 
         // 0.1.25：默认按「极限+」8 / 1.45 / 350ms 与参考麦克风默认 3.5× / -78dB / 0ms。
         let baselinePreset = RecognitionSensitivityPreset.extremePlus
@@ -478,7 +480,8 @@ final class AppSettings: ObservableObject {
         syncOffsetMs = (defaults.object(forKey: Keys.syncOffsetMs) as? Double) ?? 0
         micMeasurementMode = defaults.object(forKey: Keys.micMeasurementMode) as? Bool ?? true
         micSafeMono = defaults.object(forKey: Keys.micSafeMono) as? Bool ?? false
-        npcOverlayEnabled = defaults.object(forKey: Keys.npcOverlayEnabled) as? Bool ?? true
+        npcOverlayEnabled = OverlayDefaults.npcOverlayEnabled(
+            stored: defaults.object(forKey: Keys.npcOverlayEnabled))
         audioInputChoice = AudioInputChoice(
             rawValue: defaults.string(forKey: Keys.audioInputChoice) ?? "") ?? .microphone
         npcOverlayFontScale = defaults.object(forKey: Keys.npcOverlayFontScale) as? Double ?? 1.0

@@ -43,6 +43,18 @@ enum AppUpdateFeed {
         return 0
     }
 
+    /// 0.2.5：手动「检查更新」的结果文案（纯逻辑，测试可直接校验）。
+    static func manualResultMessage(info: AppUpdateInfo?, reachable: Bool,
+                                    current: String) -> String {
+        if let info {
+            return "发现新版本 \(info.version)（当前 \(current)），点弹窗里的「前往下载」获取 Gitee 直链 IPA。"
+        }
+        if reachable {
+            return "已是最新版本（当前 \(current)）。"
+        }
+        return "检查更新失败：网络不可用或仓库无法访问，请稍后再试。"
+    }
+
     /// 从 Release 列表 JSON（Gitee / GitHub 同形：数组，含 `tag_name` 与 `assets[].name`）中挑出高于当前版本的最新正式版。
     static func latest(fromReleasesData data: Data, currentVersion: String) -> AppUpdateInfo? {
         guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
