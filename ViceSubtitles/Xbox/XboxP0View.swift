@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Xbox 串流 P0 测试页（实验特性，默认不启用，不混入 0.1.25(26)）。
+/// Xbox 串流设置页（实验特性，默认不启用；0.2.4 起作为设置页正式入口恢复）。
 /// 流程：微软设备码登录 → 列主机 → 连接（只取音频）→ 用 Xbox 音频开始识别 → 停止识别即断开删会话。
 struct XboxP0View: View {
     @EnvironmentObject private var settings: AppSettings
@@ -22,7 +22,7 @@ struct XboxP0View: View {
         .scrollContentBackground(.hidden)
         .background(ViceBackground())
         .tint(settings.accentTheme.color)
-        .navigationTitle("Xbox 串流（P0 测试）")
+        .navigationTitle("Xbox 串流设置")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             // 回到本页时若存在未完成的设备码登录（例如从浏览器切回），继续轮询。
@@ -324,7 +324,7 @@ struct XboxP0View: View {
 
     @ViewBuilder private var footerSection: some View {
         Section("说明") {
-            Text("P0 测试包：Xbox xHome 局域网串流只取音频，实验性功能、默认关闭，不混入 0.1.25(26)。使用非官方串流协议（与 Greenlight / iGreenLight 同款客户端身份），存在账号风险，PandaQ 已确认接受；协议核心移植自 iGreenLight / Greenlight（MIT），WebRTC 为 BSD-3。")
+            Text("实验性功能：Xbox xHome 局域网串流只取音频（设备不出声、不显示画面），需自备微软账号；使用非官方串流协议（与 Greenlight / iGreenLight 同款客户端身份），存在账号风险，PandaQ 已确认接受；协议核心移植自 iGreenLight / Greenlight（MIT），WebRTC 为 BSD-3。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }

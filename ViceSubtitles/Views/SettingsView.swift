@@ -36,19 +36,21 @@ struct SettingsView: View {
                     // 1.10 倍粗体、英文在后 0.82 倍 rounded semibold，
                     // 两行同 foreground（英文 0.88 不透明弱化），
                     // 不再中文主题色/英文在前。行距与主界面一致。
+                    // 0.2.4：字号上限提到 80，预览按最多 40 号等比显示，避免卡片被撑爆。
+                    let previewSize = min(settings.fontSize, 40)
                     VStack(alignment: .leading, spacing: 8) {
                         if settings.languageMode != .englishOnly {
                             Text("欢迎回到罪恶都市。")
-                                .font(.system(size: settings.fontSize * 1.10, weight: .bold))
+                                .font(.system(size: previewSize * 1.10, weight: .bold))
                                 .foregroundColor(.primary)
-                                .lineSpacing(settings.fontSize * 0.20)
+                                .lineSpacing(previewSize * 0.20)
                         }
                         if settings.languageMode != .chineseOnly {
                             Text("Welcome back to Vice City.")
-                                .font(.system(size: settings.fontSize * 0.82,
+                                .font(.system(size: previewSize * 0.82,
                                               weight: .semibold, design: .rounded))
                                 .foregroundColor(Color.primary.opacity(0.88))
-                                .lineSpacing(settings.fontSize * 0.16)
+                                .lineSpacing(previewSize * 0.16)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,6 +58,11 @@ struct SettingsView: View {
                     .viceCard(cornerRadius: ViceRadius.card, highlighted: true,
                               highlightColors: [settings.accentTheme.color, VicePalette.bayCyan])
                     .padding(.vertical, 4)
+                    Text(settings.fontSize > 40
+                         ? "字号上限 80；上方预览按最多 40 号等比显示，主界面按屏幕高度自动封顶。"
+                         : "字号上限 80；主界面按屏幕高度自动封顶，大字号下歌词当前句自动收紧行数。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 Picker("深浅色", selection: $settings.appearance) {
@@ -241,7 +248,7 @@ struct SettingsView: View {
                 Text("两项只影响 NPC 路人浮层（字体与气泡宽度/内边距），不影响主字幕字号。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
-                Text("NPC 走独立浮层（显示在主字幕上方、顶部居中），不替换电台/歌曲/警用主字幕；不做 TTS 朗读。对话上下文 conversations.bin（GSCNV1）已随 App 内置，开启即可显示路人短句；电视对白/环境短句较多时可按需关闭。")
+                Text("NPC 走独立浮层（显示在主字幕上方、顶部居中），不替换电台/歌曲/警用主字幕；不做 TTS 朗读。对话上下文 conversations.bin（GSCNV1）已随 App 内置，0.2.4 起默认开启，命中即显示路人短句；电视对白/环境短句较多时可按需关闭。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -288,6 +295,19 @@ struct SettingsView: View {
                 }
                 Toggle("警用对讲库", isOn: $resourcePackManager.policePackEnabled)
                 Text("警用库默认关闭；开启后可在资源包管理中单独下载。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            // 0.2.4：0.2.2 清理 P0 调试入口时把设置页 Xbox 入口一并移除，pan 找不到串流设置；
+            // 恢复为正式「Xbox 串流设置」入口（账号/主机/串流状态/识别验证）。
+            Section("Xbox 串流（实验性）") {
+                NavigationLink {
+                    XboxP0View()
+                } label: {
+                    Label("Xbox 串流设置", systemImage: "gamecontroller")
+                }
+                Text("xHome 局域网串流只取主机音频（设备不出声、不显示画面），需微软账号登录并选择同局域网主机；也可在主界面选「Xbox 串流」后由一键连接面板引导。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -365,7 +385,7 @@ struct GuideView: View {
             }
 
             Section("资源包下载") {
-                guideRow("arrow.down.circle", "资源包页点「下载」即可，下载中可暂停/继续，支持断点续传；锁屏或切后台也会继续下载，建议用 Wi-Fi。")
+                guideRow("arrow.down.circle", "资源包页点「下载」即可，下载中可暂停/继续，支持断点续传；锁屏/切后台会自动挂起并保留已下部分，回到前台自动续传（建议用 Wi-Fi）。")
                 guideRow("shield.lefthalf.filled", "警用对讲库默认关闭：先打开「启用警用对讲库」开关，再下载警用对讲库（约 1.83 GiB，预留约 4.5 GB 空间）。")
                 guideRow("square.and.arrow.down", "已有资源包 zip 文件时不用重新下载：资源包页点「从文件导入」，选择 base_packs.zip 或 police_pack.zip，校验通过后自动解压。")
                 guideRow("line.3.horizontal.decrease.circle", "识别源与频道筛选：主界面功能栏或设置里可切换识别源（全部/基础资源包/警用无线电），也可只看指定频道，默认全部频道。")

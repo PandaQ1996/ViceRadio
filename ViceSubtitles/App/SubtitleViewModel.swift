@@ -82,7 +82,9 @@ final class SubtitleViewModel: ObservableObject {
     /// 0.2.3（真机反馈第 1 条）：新装默认即为 C++ 指纹引擎——此前默认 Mock，资源包就绪后
     /// 仍一直走 Mock 演示（MOCK-LOCKED）；Mock 仅在设置里手动选择时用于演示界面。
     @Published var engineKind: EngineKind = {
-        let raw = UserDefaults.standard.string(forKey: "settings.engineKind") ?? ""
+        // 0.2.4：默认值解析收口到 RecognitionEngineDefault（纯逻辑，由自动化测试保证默认 != Mock）。
+        let raw = RecognitionEngineDefault.resolvedRawValue(
+            stored: UserDefaults.standard.string(forKey: RecognitionEngineDefault.storageKey))
         return EngineKind(rawValue: raw) ?? .native
     }() {
         didSet {
@@ -572,6 +574,9 @@ final class SubtitleViewModel: ObservableObject {
     private var lastMatchAt: Date?
     /// 0.1.25 NPC 浮层自动收起任务 + 当前浮层行 id（防重复刷新同句）。
     private var npcOverlayDismissWorkItem: DispatchWorkItem?
+    /// 0.2.4：NPC 诊断日志节流（避免连续命中刷屏）。
+    private var lastNpcDisabledLogAt: Date?
+    private var lastNpcMissingLogAt: Date?
     private var lastNpcLineID: Int64?
     /// 0.1.25 候选轨标题缓存（主线程访问；换资源包/重载字幕库时清空）。
     private var candidateTitleCache: [Int: String] = [:]
@@ -1040,19 +1045,29 @@ final class SubtitleViewModel: ObservableObject {
 
     // MARK: - 0.1.25 NPC 浮层 / 候选诊断补全
 
-    /// NPC 路人对话：只更新独立浮层行，3s 无新 NPC 命中自动收起；关闭设置时完全忽略。
+    /// NPC 路人对话：只更新独立浮层行，3s 无新 NPC 命中自动收起；关闭设置时忽略但记日志。
     /// 不做 TTS，不改 currentLine / 电台 / 历史。
+    /// 0.2.4：默认开关改为开启；命中/取不到行/被关闭均写 [NPC] 诊断日志，便于真机复验路人语音识别。
     private func handleNpcMatch(_ match: RecognitionMatch) {
-        let enabled = (UserDefaults.standard.object(forKey: "settings.npcOverlayEnabled") as? Bool) ?? false
-        guard enabled else { return }
+        let enabled = (UserDefaults.standard.object(forKey: "settings.npcOverlayEnabled") as? Bool) ?? true
+        guard enabled else {
+            if let last = lastNpcDisabledLogAt, Date().timeIntervalSince(last) < 5 { return }
+            lastNpcDisabledLogAt = Date()
+            diagnosticLog.log("NPC", "命中 NPC 路人对话，但设置里已关闭 NPC 浮层，未显示")
+            return
+        }
         guard let trackN = match.trackN,
               let store = subtitleStores[.npc],
               let line = store.line(trackN: trackN, at: match.offsetSeconds) else {
+            if let last = lastNpcMissingLogAt, Date().timeIntervalSince(last) < 5 { return }
+            lastNpcMissingLogAt = Date()
+            diagnosticLog.log("NPC", "命中 NPC 轨=\(match.trackN ?? -1) 但未取到字幕行（npc 库=\(subtitleStores[.npc] != nil)）")
             return
         }
         if npcOverlayLine?.id != line.id {
             npcOverlayLine = line
             lastNpcLineID = line.id
+            DiagnosticLog.shared.log("NPC", "浮层显示 NPC 路人对话：轨=\(trackN) 位置=\(String(format: "%.2f", match.offsetSeconds))s")
         }
         npcOverlayDismissWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in

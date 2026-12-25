@@ -50,6 +50,13 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
+    # 0.2.4：构建前先跑关键路径自动化测试（纯 Swift 逻辑，macOS swiftc 直接编译运行），
+    # 任一项失败即让构建失败；CI 发版构建同样会执行并把 [PASS] 明细写进构建日志。
+    preBuildScripts:
+      - name: Critical Path Self Tests (0.2.4)
+        basedOnDependencyAnalysis: false
+        script: |
+          /bin/bash "${SRCROOT}/scripts/run_critical_tests.sh"
     sources:
       # 递归包含 Swift 源码 + Native/ 下 ObjC++ 桥（.h/.mm）与
       # Native/Engine/ 的 C++ 引擎核心（8 个 .cpp + .hpp 头文件）。
@@ -62,10 +69,10 @@ targets:
       properties:
         CFBundleDisplayName: Vice Radio
         CFBundleName: Vice Radio
-        # 0.2.3：以 0.2.2 为基础适配 iPhone 各分辨率（竖屏/横屏与安全区）；
+        # 0.2.4：熄屏/后台断网续传、NPC 浮层默认开、字号上限 80、Xbox 串流设置入口恢复、启动查新版提示；
         # 按 GPL-3.0 发布（GPL 口径 B）；版本号不带括号构建号；CFBundleVersion 保留数字供系统升级判断。
-        CFBundleShortVersionString: "0.2.3"
-        CFBundleVersion: "12"
+        CFBundleShortVersionString: "0.2.4"
+        CFBundleVersion: "13"
         # 麦克风用途说明（中文，系统权限弹窗展示）
         NSMicrophoneUsageDescription: Vice Radio 需要使用麦克风聆听电视/主机外放的 GTA6 声音，识别当前电台内容并同步显示双语字幕。音频仅在本机处理，不会上传。
         # P0 实验分支：Xbox 串流（xHome）需访问本地网络连接同局域网主机（仅「设置 → Xbox 串流」内使用）。
@@ -99,6 +106,8 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
     settings:
       base:
+        # 0.2.4：preBuild 测试脚本需读仓库源码并在临时目录编译运行测试二进制。
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
         PRODUCT_BUNDLE_IDENTIFIER: com.pandaq.vicesubtitles
         # 用户可见名称由 CFBundleDisplayName / CFBundleName 统一为 Vice Radio；
         # PRODUCT_NAME 暂保持 ViceSubtitles（改它会动到 workflow 的 .app 路径与

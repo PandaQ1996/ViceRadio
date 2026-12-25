@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import CryptoKit
+import UIKit
 
 /// 一个库在磁盘上的文件集合（fp_index.bin + subtitles.sqlite 同目录，
 /// npc 另有 conversations.bin）。
@@ -537,6 +538,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
     private var initialBytes: [ResourcePackKind: Int64] = [:]
     private var loggedHTTPError: [ResourcePackKind: Bool] = [:]
     /// 0.2.0(8) 基础包三包下载器运行态（music → radio → npc 顺序，逐包校验解压合并）。
+    /// 0.2.4：切后台/熄屏时被系统挂起的单文件下载（如警用包）记录在此，回前台自动续传。
+    private var autoPausedKinds: Set<ResourcePackKind> = []
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var baseSubDownloader: BaseSubPackDownloader?
     private var baseSubQueue: [ResourcePackConfig.BaseSubPack] = []
     private var baseSubActivePack: ResourcePackConfig.BaseSubPack?
@@ -617,7 +621,7 @@ final class ResourcePackManager: NSObject, ObservableObject {
         // 版本指纹：日志里出现这一行，才能证明跑的是 0.1.7 数据流
         // 直写版；没有就是旧 IPA（此前同版本号混淆过真机包）。
         DiagnosticLog.shared.logPack(
-            "资源包模块 0.1.12(13)：设置预览与主界面字幕层级一致、主题色接入资源包、圆角三档统一、资源包说明拆 info 卡/警告折叠、指引页状态图例；"
+            "资源包模块 0.1.13(14)：0.2.4 熄屏/切后台自动挂起并保留分片、回前台自动续传（基础包分片与单文件下载均覆盖）、"
             + "ZipExtractor 本地头与中央目录尺寸校验 + inflate 失败字段日志；"
             + "连续启动未就绪计数（≥2 跳过自动 finalize+清理+提示）；"
             + "inflate 固定缓冲区；启动不自动解压/不自动导入，手动触发；data task 直写，"
@@ -684,6 +688,44 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 DiagnosticLog.shared.logPack(
                     "\(kind.displayName) 完整文件在盘，等待手动继续解压（启动不自动处理）")
             }
+        }
+        // 0.2.4：切后台/熄屏自动挂起下载（保留 partial），回前台自动续传。
+        let center = NotificationCenter.default
+        lifecycleObservers.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.handleEnterBackground()
+        })
+        lifecycleObservers.append(center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.handleEnterForeground()
+        })
+    }
+
+    private func handleEnterBackground() {
+        for kind in ResourcePackKind.allCases {
+            guard case .downloading = state(for: kind) else { continue }
+            if kind == .base, baseSubDownloader != nil {
+                // 0.2.4：基础包分片下载器自行挂起/回前台续传（保留分片，不报错、不计失败）。
+                continue
+            }
+            guard activeTasks[kind] != nil else { continue }
+            autoPausedKinds.insert(kind)
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) App 进入后台/熄屏：自动挂起下载并保留已下字节")
+            pauseDownload(kind)
+        }
+    }
+
+    private func handleEnterForeground() {
+        let kinds = autoPausedKinds
+        autoPausedKinds.removeAll()
+        for kind in kinds {
+            guard case .paused = state(for: kind) else { continue }
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 回到前台：自动继续下载（从断点续传）")
+            download(kind)
         }
     }
 
@@ -766,14 +808,11 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 .appendingPathComponent(pack.lib, isDirectory: true)
             let backup = AppPaths.packDirectory(for: .base)
                 .appendingPathComponent("\(pack.lib).bak", isDirectory: true)
-            if fileManager.fileExists(atPath: backup.path) {
-                if fileManager.fileExists(atPath: target.path) {
-                    try? fileManager.removeItem(at: backup)
-                } else {
-                    // 0.2.2（P1）：上次合并移走旧库后崩溃，备份仍在、目标缺失 → 恢复旧库。
-                    try? fileManager.moveItem(at: backup, to: target)
-                    DiagnosticLog.shared.logPack("已从 base-\(pack.lib).bak 恢复旧库")
-                }
+            // 0.2.2（P1）：上次合并移走旧库后崩溃，备份仍在、目标缺失 → 恢复旧库。
+            // 0.2.4：恢复/清理逻辑与测试共用 PackDirectoryInstaller。
+            if PackDirectoryInstaller.recoverIfNeeded(destination: target, backup: backup,
+                                                      fileManager: fileManager) {
+                DiagnosticLog.shared.logPack("已从 base-\(pack.lib).bak 恢复旧库")
             }
         }
         // 0.2.2（P1）：主包替换备份 <kind>.bak 同样处理：目标在删备份，目标缺则恢复。
@@ -782,10 +821,8 @@ final class ResourcePackManager: NSObject, ObservableObject {
                 .appendingPathComponent("\(kind.directoryName).bak", isDirectory: true)
             guard fileManager.fileExists(atPath: backup.path) else { continue }
             let target = AppPaths.packDirectory(for: kind)
-            if fileManager.fileExists(atPath: target.path) {
-                try? fileManager.removeItem(at: backup)
-            } else {
-                try? fileManager.moveItem(at: backup, to: target)
+            if PackDirectoryInstaller.recoverIfNeeded(destination: target, backup: backup,
+                                                      fileManager: fileManager) {
                 DiagnosticLog.shared.logPack("\(kind.displayName) 已从替换备份恢复旧包")
             }
         }
@@ -1791,20 +1828,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
             // 0.2.2（P1）：move 失败/中途被杀时旧包可从 .bak 恢复，不再先删后移丢包。
             let backup = AppPaths.resourcePacksDirectory
                 .appendingPathComponent("\(kind.directoryName).bak", isDirectory: true)
-            try? fileManager.removeItem(at: backup)
-            let hadOld = fileManager.fileExists(atPath: destination.path)
-            if hadOld {
-                try fileManager.moveItem(at: destination, to: backup)
-            }
-            do {
-                try fileManager.moveItem(at: tempDestination, to: destination)
-            } catch {
-                if hadOld, fileManager.fileExists(atPath: backup.path) {
-                    try? fileManager.moveItem(at: backup, to: destination)
-                }
-                throw error
-            }
-            try? fileManager.removeItem(at: backup)
+            // 0.2.4：事务化替换（备份→移入→失败回滚→成功删备份），与测试共用同一实现。
+            try PackDirectoryInstaller.install(staged: tempDestination, to: destination,
+                                               backup: backup, fileManager: fileManager)
             try? fileManager.removeItem(at: stagingURL)
             clearResumeData(for: kind, reason: "解压完成")
             DiagnosticLog.shared.logPack("\(kind.displayName) 解压校验完成，已就绪（\(source)）")
@@ -2104,19 +2130,9 @@ final class ResourcePackManager: NSObject, ObservableObject {
                     attributes: [.protectionKey: FileProtectionType.none])
                 let target = baseDir.appendingPathComponent(pack.lib, isDirectory: true)
                 let backup = baseDir.appendingPathComponent("\(pack.lib).bak", isDirectory: true)
-                try? fm.removeItem(at: backup)
-                if fm.fileExists(atPath: target.path) {
-                    try fm.moveItem(at: target, to: backup)
-                }
-                do {
-                    try fm.moveItem(at: slice.directory, to: target)
-                } catch {
-                    if fm.fileExists(atPath: backup.path) {
-                        try? fm.moveItem(at: backup, to: target)
-                    }
-                    throw error
-                }
-                try? fm.removeItem(at: backup)
+                // 0.2.4：事务化替换（失败自动回滚旧库），与测试共用同一实现。
+                try PackDirectoryInstaller.install(staged: slice.directory, to: target,
+                                                   backup: backup, fileManager: fm)
                 try? fm.removeItem(at: tmp)
                 try? fm.removeItem(at: partial)
                 DispatchQueue.main.async {
@@ -2626,24 +2642,30 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     private let lock = NSLock()
     private var cancelled = false
     private var completed = false
+    /// 0.2.4：熄屏/切后台主动挂起（非失败），保留盘上分片，回前台自动续传。
+    private var suspended = false
     private var session: URLSession?
     private var task: URLSessionDataTask?
     private var handle: FileHandle?
     private var received: Int64 = 0
     /// 0.2.1：服务器忽略 Range 返回 200 时，丢弃流开头已有的字节，保留 partial 续传。
     private var skipBytes: Int64 = 0
-    /// 0.2.3（真机反馈第 2 条）：切后台回来续传反复「The network connection was lost」。
-    /// 按源能力与已有分片生成尝试序列，失败自动降级重试：Gitee 附件忽略 Range（恒 200 全量流），
-    /// 续传走全量流丢前缀；仍失败则自动从 0 重下（不再依赖用户点重试）。
-    private enum AttemptMode { case range, plainSkip, plainZero }
-    private var pendingModes: [AttemptMode] = []
+    /// 0.2.4：动态选档（GitHub Range → 丢前缀 → 从 0；Gitee 直接丢前缀/从 0），失败步进；
+    /// 任何一次尝试只要收到新字节就把失败步进清零，避免一次熄屏耗尽全部重试。
+    private var failureStep = 0
+    private var attemptStartBytes: Int64 = 0
     private var retryWorkItem: DispatchWorkItem?
+    private var resumeWorkItem: DispatchWorkItem?
+    private var backgroundObservers: [NSObjectProtocol] = []
     /// 0.2.2（P3）：主源失败时切到镜像源重试一次（GitHub ↔ Gitee）。
     private var fallbackURL: URL?
     private var triedFallback = false
     private var switchingSource = false
     private var startedAt = Date()
     private var lastPublish = Date.distantPast
+
+    /// 单次激活期最多自动步进 2 档（最多 3 次请求）；收到新字节即重置。
+    private static let maxFailureSteps = 2
 
     init(pack: ResourcePackConfig.BaseSubPack,
          partialURL: URL,
@@ -2657,10 +2679,34 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         super.init()
     }
 
+    deinit {
+        backgroundObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
     private var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
         return cancelled
+    }
+
+    private var isSuspended: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return suspended
+    }
+
+    /// 仅 GitHub 下载支持 Range 续传；Gitee 附件下载恒返回 200 全量流。
+    private func supportsRange(_ url: URL) -> Bool {
+        (url.host ?? "").lowercased().contains("github")
+    }
+
+    private func policy() -> DownloadResumePolicy {
+        DownloadResumePolicy(supportsRange: supportsRange(pack.url))
+    }
+
+    private func currentOnDiskBytes() -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: partialURL.path))?[.size]
+            as? NSNumber)?.int64Value ?? 0
     }
 
     func start() {
@@ -2672,34 +2718,19 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             fm.createFile(atPath: partialURL.path, contents: nil,
                           attributes: [.protectionKey: FileProtectionType.none])
         }
-        var existing = ((try? fm.attributesOfItem(atPath: partialURL.path))?[.size]
-            as? NSNumber)?.int64Value ?? 0
+        var existing = currentOnDiskBytes()
         if existing > pack.bytes {
             try? fm.removeItem(at: partialURL)
             fm.createFile(atPath: partialURL.path, contents: nil,
                           attributes: [.protectionKey: FileProtectionType.none])
             existing = 0
         }
-        do {
-            let h = try FileHandle(forWritingTo: partialURL)
-            try h.seekToEnd()
-            handle = h
-        } catch {
-            finish(.failure(error))
-            return
-        }
         received = existing
         skipBytes = 0
+        failureStep = 0
         startedAt = Date()
         lastPublish = Date.distantPast
-        // 0.2.3：尝试序列（最后一个总是从 0 重下，保证一定能恢复）。
-        if existing <= 0 {
-            pendingModes = [.plainZero, .plainZero]
-        } else if supportsRange(pack.url) {
-            pendingModes = [.range, .plainSkip, .plainZero]
-        } else {
-            pendingModes = [.plainSkip, .plainZero]
-        }
+        installLifecycleObservers()
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 120
@@ -2713,24 +2744,83 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         onProgress(max(0, received), 0)
     }
 
-    /// 仅 GitHub 下载支持 Range 续传；Gitee 附件下载恒返回 200 全量流。
-    private func supportsRange(_ url: URL) -> Bool {
-        (url.host ?? "").lowercased().contains("github")
+    private func installLifecycleObservers() {
+        backgroundObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        backgroundObservers.removeAll()
+        let center = NotificationCenter.default
+        backgroundObservers.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.suspendForBackground()
+        })
+        backgroundObservers.append(center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.resumeFromBackground()
+        })
     }
 
-    /// 0.2.3：按下一步模式重置本地分片并发起请求（续传失败 → 丢前缀 → 从 0 重下）。
-    private func runNextAttempt() {
-        guard !pendingModes.isEmpty, let session else {
-            finish(.failure(NSError(domain: "ViceRadio.PackDownload", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "\(pack.displayName) 下载多次重试仍未成功"])))
+    /// 0.2.4：熄屏/切后台主动挂起——保留盘上分片，不计失败、不报错，回前台自动续传。
+    private func suspendForBackground() {
+        lock.lock()
+        if completed || cancelled || suspended {
+            lock.unlock()
             return
         }
-        let mode = pendingModes.removeFirst()
+        suspended = true
+        lock.unlock()
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+        resumeWorkItem?.cancel()
+        resumeWorkItem = nil
         closeHandle()
+        task?.cancel()
+        // 断开旧任务引用：回前台建新请求前，旧任务的取消回调一律忽略（不算失败）。
+        task = nil
+        let onDisk = currentOnDiskBytes()
+        DiagnosticLog.shared.logPack(
+            "\(pack.displayName) App 进入后台/熄屏，下载已挂起（已下 "
+            + "\(max(received, onDisk))/\(pack.bytes) 字节保留，回前台自动续传）")
+    }
+
+    private func resumeFromBackground() {
+        lock.lock()
+        let shouldResume = suspended && !completed && !cancelled
+        if shouldResume { suspended = false }
+        lock.unlock()
+        guard shouldResume else { return }
+        DiagnosticLog.shared.logPack(
+            "\(pack.displayName) 回到前台，自动从断点续传（盘上 "
+            + "\(currentOnDiskBytes())/\(pack.bytes) 字节）")
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.isCancelled else { return }
+            self.runNextAttempt()
+        }
+        resumeWorkItem?.cancel()
+        resumeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    /// 按盘上字节与失败步数选档发起一次尝试（range / plainSkip / plainZero）。
+    private func runNextAttempt() {
+        guard !isCancelled, !completed, !isSuspended, let session else { return }
         let fm = FileManager.default
-        let onDisk = ((try? fm.attributesOfItem(atPath: partialURL.path))?[.size]
-            as? NSNumber)?.int64Value ?? 0
-        if mode == .plainZero || onDisk > pack.bytes {
+        var onDisk = currentOnDiskBytes()
+        // 先处理超出预期的异常分片（删除重下），再判断「盘上已完整」。
+        if onDisk > pack.bytes {
+            try? fm.removeItem(at: partialURL)
+            fm.createFile(atPath: partialURL.path, contents: nil,
+                          attributes: [.protectionKey: FileProtectionType.none])
+            onDisk = 0
+        } else if onDisk >= pack.bytes, pack.bytes > 0 {
+            closeHandle()
+            received = pack.bytes
+            finish(.success(pack.bytes))
+            return
+        }
+        let mode = policy().mode(stage: failureStep, existing: onDisk)
+        closeHandle()
+        if mode == .plainZero {
             if let h = try? FileHandle(forWritingTo: partialURL) {
                 try? h.truncate(atOffset: 0)
                 try? h.close()
@@ -2750,6 +2840,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         skipBytes = 0
         startedAt = Date()
         lastPublish = Date.distantPast
+        attemptStartBytes = received
+        switchingSource = false
         beginRequest(url: pack.url, on: session, allowRange: mode == .range)
     }
 
@@ -2757,7 +2849,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         var request = URLRequest(url: url,
                                  cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: 120)
-        request.setValue("ViceRadio/0.2.3", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.2.4", forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if allowRange, received > 0 {
             request.setValue("bytes=\(received)-", forHTTPHeaderField: "Range")
@@ -2772,8 +2864,12 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         lock.lock()
         cancelled = true
         lock.unlock()
+        backgroundObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        backgroundObservers.removeAll()
         retryWorkItem?.cancel()
         retryWorkItem = nil
+        resumeWorkItem?.cancel()
+        resumeWorkItem = nil
         task?.cancel()
     }
 
@@ -2786,8 +2882,12 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     private func finish(_ result: Result<Int64, Error>) {
         guard !completed else { return }
         completed = true
+        backgroundObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        backgroundObservers.removeAll()
         retryWorkItem?.cancel()
         retryWorkItem = nil
+        resumeWorkItem?.cancel()
+        resumeWorkItem = nil
         closeHandle()
         session?.finishTasksAndInvalidate()
         session = nil
@@ -2795,12 +2895,26 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         onFinish(result)
     }
 
+    /// 0.2.4：判断 App 是否仍在前台；后台/未激活时回调只挂起，不消耗重试步进。
+    private static func isAppActive() -> Bool {
+        if Thread.isMainThread {
+            return UIApplication.shared.applicationState == .active
+        }
+        var active = true
+        DispatchQueue.main.sync { active = UIApplication.shared.applicationState == .active }
+        return active
+    }
+
     // MARK: URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        if isCancelled {
+        guard dataTask === task else {
+            completionHandler(.cancel)
+            return
+        }
+        if isCancelled || isSuspended {
             completionHandler(.cancel)
             return
         }
@@ -2809,7 +2923,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         if status == 200 {
             // 0.2.2（P2）：先校服务器文件总长与配置一致，再决定是否丢前缀续写。
             let total = http?.expectedContentLength ?? -1
-            if total > 0, total != pack.bytes {
+            guard DownloadResumePolicy.validateTotalLength(total, expectedBytes: pack.bytes) else {
                 completionHandler(.cancel)
                 finish(.failure(NSError(
                     domain: "ViceRadio.PackDownload", code: 200, userInfo: [
@@ -2818,8 +2932,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
                 return
             }
             if received > 0 {
-                // 0.2.1：服务器忽略 Range 从头返回（Gitee 常见）：不截断已有分片，
-                // 丢弃流开头已有的字节后接着写，切后台中断重试不再从头下载。
+                // 0.2.1：服务器忽略 Range 从头返回（Gitee 常见）：丢弃流开头已有的字节，
+                // 不截断已有分片，切后台中断后续传不再整包重下。
                 skipBytes = received
             } else {
                 try? handle?.truncate(atOffset: 0)
@@ -2829,24 +2943,17 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             }
             completionHandler(.allow)
         } else if status == 206 {
-            // 0.2.2（P2）：校验 Content-Range 起点等于本地已下字节、总长等于配置，
-            // 偏移不符立刻中止，避免写坏分片到结尾 SHA 才失败全量重下。
-            let cr = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
-            let parts = cr.replacingOccurrences(of: "bytes", with: "")
-                .trimmingCharacters(in: .whitespaces)
-                .split(separator: "/")
-            let start = parts.first
-                .flatMap { $0.split(separator: "-").first }
-                .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
-            let total = parts.count > 1
-                ? Int64(parts[1].trimmingCharacters(in: .whitespaces)) : nil
-            if start != received || (total != nil && total != pack.bytes) {
+            // 0.2.2（P2）+0.2.4：Content-Range 起点须等于本地已下字节、总长须等于预期，
+            // 不符立刻中止保留分片，避免写坏分片到结尾才 SHA 失败。
+            let cr = http?.value(forHTTPHeaderField: "Content-Range")
+            guard DownloadResumePolicy.validateContentRange(
+                cr, received: received, expectedBytes: pack.bytes) else {
                 completionHandler(.cancel)
                 finish(.failure(NSError(
                     domain: "ViceRadio.PackDownload", code: 206, userInfo: [
                         NSLocalizedDescriptionKey:
-                            "\(pack.displayName) 续传响应区间不符（Content-Range=\(cr)，"
-                            + "本地已下 \(received)/\(pack.bytes)），已中止保留分片"])))
+                            "\(pack.displayName) 续传响应区间不符（Content-Range=\(cr ?? "无")，"
+                            + "本地已下 \(received)/\(pack.bytes)），已中止并保留分片"])))
                 return
             }
             skipBytes = 0
@@ -2869,7 +2976,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if isCancelled { return }
+        guard dataTask === task else { return }
+        if isCancelled || isSuspended { return }
         guard let handle else { return }
         var chunk = data
         if skipBytes > 0 {
@@ -2880,6 +2988,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             chunk = chunk.subdata(in: chunk.startIndex.advanced(by: Int(skipBytes))..<chunk.endIndex)
             skipBytes = 0
         }
+        guard !chunk.isEmpty else { return }
         do {
             try handle.write(contentsOf: chunk)
         } catch {
@@ -2888,6 +2997,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             return
         }
         received += Int64(chunk.count)
+        // 0.2.4：有实际新字节说明链路可用，失败步进归零（长下载不会被累计失败误判耗尽）。
+        if failureStep > 0, received > attemptStartBytes { failureStep = 0 }
         if received > pack.bytes {
             task?.cancel()
             finish(.failure(NSError(
@@ -2904,19 +3015,21 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         }
     }
 
-    /// 0.2.3：延迟 0.6s 后进入下一个尝试模式（关句柄，下一轮按盘上字节重新续写）。
+    /// 0.2.4：延迟 0.8s 后按盘上字节与失败步进再试（关句柄，下一轮按盘上字节重新选档）。
     private func scheduleRetry() {
         closeHandle()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, !self.isCancelled else { return }
+            guard let self, !self.isCancelled, !self.isSuspended, !self.completed else { return }
             self.runNextAttempt()
         }
+        retryWorkItem?.cancel()
         retryWorkItem = item
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.6, execute: item)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.8, execute: item)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
+        guard task === self.task else { return }
         if switchingSource {
             // 主源任务被主动取消以切换镜像源，不算失败。
             switchingSource = false
@@ -2929,22 +3042,40 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             self.session = nil
             return
         }
+        if isSuspended {
+            // 0.2.4：主动挂起导致的取消，不是失败；等回前台 resumeFromBackground 续传。
+            closeHandle()
+            return
+        }
         if let error {
-            // 0.2.3（真机反馈第 2 条）：网络中断（切后台挂起 / 网络切换返回的连接丢失或系统取消）
-            // 自动降级重试，不再直接失败让用户反复点重试。
-            if !pendingModes.isEmpty {
-                scheduleRetry()
+            // 0.2.4：若回调到达时 App 已不在前台（熄屏/切后台），改为挂起而不是报错/耗重试。
+            if !Self.isAppActive() {
+                suspendForBackground()
                 return
             }
             let ns = error as NSError
-            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled {
-                finish(.failure(NSError(
-                    domain: "ViceRadio.PackDownload", code: NSURLErrorCancelled, userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "\(pack.displayName) 下载被系统中断（已下 \(received)/\(pack.bytes) 字节），点重试接着下"])))
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled,
+               currentOnDiskBytes() >= pack.bytes {
+                closeHandle()
+                received = currentOnDiskBytes()
+                finish(.success(received))
                 return
             }
-            finish(.failure(error))
+            if failureStep < Self.maxFailureSteps {
+                failureStep += 1
+                DiagnosticLog.shared.logPack(
+                    "\(pack.displayName) 下载中断（\(ns.code) \(error.localizedDescription)），"
+                    + "已下 \(max(received, currentOnDiskBytes()))/\(pack.bytes) 字节，"
+                    + "0.8 秒后自动降级续传（第 \(failureStep)/\(Self.maxFailureSteps) 次）")
+                scheduleRetry()
+                return
+            }
+            let detail = DownloadErrorText.describe(error)
+            finish(.failure(NSError(
+                domain: "ViceRadio.PackDownload", code: ns.code, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "\(pack.displayName) \(detail)；已下 "
+                        + "\(max(received, currentOnDiskBytes()))/\(pack.bytes) 字节已保留，点重试从断点续传"])))
             return
         }
         if received == pack.bytes {
@@ -2953,7 +3084,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             finish(.failure(NSError(
                 domain: "ViceRadio.PackDownload", code: 1, userInfo: [
                     NSLocalizedDescriptionKey:
-                        "\(pack.displayName) 下载不完整（\(received)/\(pack.bytes) 字节）"])))
+                        "\(pack.displayName) 下载不完整（\(received)/\(pack.bytes) 字节），点重试从断点续传"])))
         }
     }
 }

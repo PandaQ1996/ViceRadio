@@ -138,7 +138,8 @@ final class PackComponentUpdater: ObservableObject {
 
     /// Ed25519 manifest 验签公钥（raw 32 字节，base64）。
     /// 公钥指纹（SHA-256(raw public key)）= 2ede506d41a49af47e6238b8bbc1af378fe67e752532c4c655dcdaf1554f9390
-    static let manifestPublicKeyBase64 = "2BglUtgYk6tMJQ58lFpNylNFIpkNbfNZ1T76olThBPw="
+    /// 0.2.4：公钥/验签/版本比较/防降级统一收口到 PackManifestSecurity（与自动化测试共用）。
+    static let manifestPublicKeyBase64 = PackManifestSecurity.manifestPublicKeyBase64
 
     @Published private(set) var available: [PackComponent] = []
     @Published private(set) var state: PackComponentInstallState = .idle
@@ -326,21 +327,8 @@ final class PackComponentUpdater: ObservableObject {
 
     /// Ed25519 验签：签 manifest.json 原始字节；签名文件内容为十六进制（允许首尾空白/换行）。
     private static func verifySignature(manifestData: Data, signatureData: Data) throws {
-        let text = (String(data: signatureData, encoding: .utf8) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let signature = Data(hexEncoded: text), signature.count == 64 else {
-            throw NSError(domain: "ViceRadio.PackManifest", code: 9, userInfo: [
-                NSLocalizedDescriptionKey: "manifest 签名格式无效，已拒绝更新"])
-        }
-        guard let rawKey = Data(base64Encoded: manifestPublicKeyBase64),
-              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: rawKey) else {
-            throw NSError(domain: "ViceRadio.PackManifest", code: 10, userInfo: [
-                NSLocalizedDescriptionKey: "内置验签公钥无效"])
-        }
-        guard publicKey.isValidSignature(signature, for: manifestData) else {
-            throw NSError(domain: "ViceRadio.PackManifest", code: 11, userInfo: [
-                NSLocalizedDescriptionKey: "manifest 验签失败，已拒绝更新"])
-        }
+        try PackManifestSecurity.verifySignature(
+            manifestData: manifestData, signatureData: signatureData)
     }
 
     // MARK: - 0.2.2（P3）防回滚
@@ -364,28 +352,21 @@ final class PackComponentUpdater: ObservableObject {
     private func filterApplicable(_ components: [PackComponent]) -> [PackComponent] {
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         return components.filter { comp in
-            if let floor = Self.versionFloor(for: comp.id), !floor.isEmpty,
-               Self.compareVersion(comp.version, floor) < 0 {
+            let floor = Self.versionFloor(for: comp.id)
+            if PackManifestSecurity.isDowngrade(candidate: comp.version, floor: floor) {
                 DiagnosticLog.shared.log("PACK",
-                    "组件 \(comp.id) manifest 版本 \(comp.version) 低于已装最高 \(floor)，防降级跳过")
+                    "组件 \(comp.id) manifest 版本 \(comp.version) 低于已装最高 \(floor ?? "")，防降级跳过")
                 return false
             }
-            guard let minVersion = comp.minAppVersion, !minVersion.isEmpty else { return true }
             // 组件要求的 min_app_version 高于当前 App 版本时跳过；当前版本 >= 要求版本才可用。
-            return Self.compareVersion(appVersion, minVersion) >= 0
+            return PackManifestSecurity.meetsMinimumAppVersion(
+                appVersion: appVersion, minAppVersion: comp.minAppVersion)
         }
     }
 
     /// 简易语义版本比较（主.次.修订，仅数字）。
     static func compareVersion(_ a: String, _ b: String) -> Int {
-        let lhs = a.split(separator: ".").map { Int($0) ?? 0 }
-        let rhs = b.split(separator: ".").map { Int($0) ?? 0 }
-        for i in 0..<max(lhs.count, rhs.count) {
-            let x = i < lhs.count ? lhs[i] : 0
-            let y = i < rhs.count ? rhs[i] : 0
-            if x != y { return x < y ? -1 : 1 }
-        }
-        return 0
+        PackManifestSecurity.compareVersion(a, b)
     }
 
     // MARK: - baseline / 实际已装版本
@@ -769,34 +750,6 @@ final class PackComponentUpdater: ObservableObject {
            installedTracks != tracks {
             throw NSError(domain: "ViceRadio.PackManifest", code: 22, userInfo: [
                 NSLocalizedDescriptionKey: "组件 tracks=\(tracks) 与已装指纹索引配对的轨数 \(installedTracks) 不一致，不单独更新此组件"])
-        }
-    }
-}
-
-private extension Data {
-    /// 十六进制字符串转 Data（允许大小写；奇数长度/非法字符返回 nil）。
-    init?(hexEncoded string: String) {
-        let chars = Array(string)
-        guard chars.count % 2 == 0, !chars.isEmpty else { return nil }
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(chars.count / 2)
-        var index = 0
-        while index < chars.count {
-            guard let hi = Data.hexValue(chars[index]),
-                  let lo = Data.hexValue(chars[index + 1]) else { return nil }
-            bytes.append((hi << 4) | lo)
-            index += 2
-        }
-        self.init(bytes)
-    }
-
-    private static func hexValue(_ c: Character) -> UInt8? {
-        guard let scalar = c.unicodeScalars.first, c.unicodeScalars.count == 1 else { return nil }
-        switch scalar {
-        case "0"..."9": return UInt8(scalar.value - 48)
-        case "a"..."f": return UInt8(scalar.value - 87)
-        case "A"..."F": return UInt8(scalar.value - 55)
-        default: return nil
         }
     }
 }

@@ -357,7 +357,9 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    static let fontSizeRange: ClosedRange<Double> = 18...56
+    /// 0.2.4：字号上限 56 → 80（用户反馈希望更大）；实际渲染字号还会按屏高收口
+    /// （见 ContentView.effectiveFontSize），保证大字不超出屏幕、不破坏整体排布。
+    static let fontSizeRange: ClosedRange<Double> = 18...80
 
     // MARK: - 0.1.25 识别与麦克风参数（可调，默认按参考预设：极限+ 8/1.45/350ms）
 
@@ -403,7 +405,8 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(micSafeMono, forKey: Keys.micSafeMono) }
     }
 
-    /// NPC 路人对话浮层：仅在 conversations.bin 就绪时生效；缺文件时保持关闭避免短句误报。
+    /// NPC 路人对话浮层：0.2.4 起默认开启（pan 反馈：路人语音不识别实为浮层默认关闭）；
+    /// 仅在 npc 库带 conversations.bin 上下文时命中显示，可按需关闭。
     @Published var npcOverlayEnabled: Bool {
         didSet { UserDefaults.standard.set(npcOverlayEnabled, forKey: Keys.npcOverlayEnabled) }
     }
@@ -475,7 +478,7 @@ final class AppSettings: ObservableObject {
         syncOffsetMs = (defaults.object(forKey: Keys.syncOffsetMs) as? Double) ?? 0
         micMeasurementMode = defaults.object(forKey: Keys.micMeasurementMode) as? Bool ?? true
         micSafeMono = defaults.object(forKey: Keys.micSafeMono) as? Bool ?? false
-        npcOverlayEnabled = defaults.object(forKey: Keys.npcOverlayEnabled) as? Bool ?? false
+        npcOverlayEnabled = defaults.object(forKey: Keys.npcOverlayEnabled) as? Bool ?? true
         audioInputChoice = AudioInputChoice(
             rawValue: defaults.string(forKey: Keys.audioInputChoice) ?? "") ?? .microphone
         npcOverlayFontScale = defaults.object(forKey: Keys.npcOverlayFontScale) as? Double ?? 1.0

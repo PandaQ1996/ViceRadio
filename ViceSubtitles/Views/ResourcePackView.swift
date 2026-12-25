@@ -12,6 +12,11 @@ struct ResourcePackView: View {
     /// 已点导入、等待系统复制所选文件（asCopy 复制阶段无进度 API，
     /// 回调前只能显示等待提示，防误以为没反应而取消/退出）。
     @State private var awaitingImportKind: ResourcePackKind?
+    /// 0.2.4：等待复制看门狗令牌——选到文件/取消/超时都会让旧令牌失效。
+    @State private var importWatchToken: UUID?
+    /// 0.2.4：等待超时（180 秒未收到系统回调）后解除等待提示并给出下一步指引，
+    /// 避免一直转圈、没有任何报错（玩家只能杀进程）。
+    @State private var importCopyTimedOutKind: ResourcePackKind?
 
     /// 主题色（20）：浅色时压暗（相对亮度 ≤0.10，同 ContentView
     /// accentOnBackground 阈值）——海湾青/落日橙原色在浅底 Form 上
@@ -267,10 +272,23 @@ struct ResourcePackView: View {
     /// 选文件导入：由 UIKit 真正模态弹出选择器（见文件末尾 ZipImportPicker）。
     private func startImport(kind: ResourcePackKind) {
         awaitingImportKind = kind
+        importCopyTimedOutKind = nil
+        let token = UUID()
+        importWatchToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
+            guard awaitingImportKind == kind, importWatchToken == token else { return }
+            awaitingImportKind = nil
+            importWatchToken = nil
+            importCopyTimedOutKind = kind
+            DiagnosticLog.shared.logPack(
+                "\(kind.displayName) 等待系统复制所选文件超过 180 秒，已解除等待提示")
+        }
         ZipImportPicker.present(kind: kind, onPick: { url in
+            importWatchToken = nil
             awaitingImportKind = nil
             resourcePackManager.importPack(kind, from: url)
         }, onCancel: {
+            importWatchToken = nil
             awaitingImportKind = nil
         })
     }
@@ -358,11 +376,18 @@ struct ResourcePackView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(kind == .police
-                         ? "等待系统复制所选文件（约 1.9–2.0 GB，可能需要数十秒），请不要取消或退出…"
+                         ? "等待系统复制所选文件（约 1.9–2.0 GB，本机文件通常数十秒，云盘/外置存储可能更久），请不要取消或退出…"
                          : "等待系统复制所选文件（约 150MB，可能需要数十秒），请不要取消或退出…")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.orange)
                 }
+            } else if importCopyTimedOutKind == kind {
+                // 0.2.4：超时后不再无限转圈，明确告知并给出可执行的下一步。
+                Label("等待系统复制超时（3 分钟未收到系统完成回调）。请返回上一页重新进入后再点「从文件导入」；若所选 zip 在 iCloud 云盘 / 网盘 / 外置存储，请先下载到本机「文件」App 再选。已就绪的旧包不受影响。",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // 下载/导入速度 + 剩余时间（V4，导入复用同一信息行）。
@@ -594,6 +619,8 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
         guard let presenter = Self.topViewController() else {
             DiagnosticLog.shared.logPack(
                 "\(kind.displayName) 导入失败：找不到可弹出文件选择器的页面")
+            // 0.2.4：必须回调 onCancel，否则页面上的「等待系统复制」提示会永久残留。
+            onCancel()
             release()
             return
         }
@@ -641,6 +668,8 @@ final class ZipImportPicker: NSObject, UIDocumentPickerDelegate {
             "\(kind.displayName) 选择器回调 didPickDocumentsAt，共 \(urls.count) 个 URL")
         guard let url = urls.first else {
             DiagnosticLog.shared.logPack("\(kind.displayName) 选择器回调但 URL 列表为空")
+            // 0.2.4：空列表同样视为未选到文件，清掉等待提示。
+            onCancel()
             release()
             return
         }

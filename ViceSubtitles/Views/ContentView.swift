@@ -26,6 +26,9 @@ struct ContentView: View {
     @ObservedObject private var xbox = XboxStreamController.shared
     @State private var showXboxQuickConnect = false
     @State private var showXboxIntro = false
+    /// 0.2.4：启动检查仓库最新版（有新版弹窗提示，点按跳 Gitee 直链下载覆盖安装；不强制、不热更新）。
+    @StateObject private var updateChecker = AppUpdateChecker()
+    @Environment(\.openURL) private var openURL
 
     /// 窗口尺寸分档（分屏/侧拉/旋转自适应，借鉴 ViceFrequency 0.3.4）：
     /// compact=侧拉小窗或三分屏，medium=半屏，regular=全屏/大半屏。
@@ -95,7 +98,16 @@ struct ContentView: View {
             }
             if size.height < 500 { scale *= 0.9 }
         }
-        return max(16, settings.fontSize * scale)
+        // 0.2.4：字号上限提到 80 后，有效字号再按屏高封顶，
+        // 保证大字号在小屏/横屏也不会把歌词视口撑出画面。
+        let raw = settings.fontSize * scale
+        let cap: Double
+        if isPhone {
+            cap = size.width > size.height ? size.height * 0.098 : size.height * 0.060
+        } else {
+            cap = size.width > size.height ? size.height * 0.072 : size.height * 0.050
+        }
+        return max(16, min(raw, max(24, cap)))
     }
 
     private var stationTheme: StationTheme {
@@ -456,6 +468,10 @@ struct ContentView: View {
                 } else if !settings.hasSeenOnboarding {
                     showOnboarding = true
                 }
+                // 0.2.4：启动 1 秒后查仓库最新版（错开首屏引导/资源包首启弹层）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    updateChecker.checkIfNeeded()
+                }
             }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingView()
@@ -474,6 +490,15 @@ struct ContentView: View {
                 }
             } message: {
                 Text("通过 xHome 局域网协议连接你的 Xbox 主机，只取游戏音频用于识别：设备不出声、不显示画面，电视照常出声（须在主机关闭「连接耳机时静音扬声器」）。\n\n该协议不是微软官方接口（与 Greenlight 同款客户端身份），存在账号被限制的理论风险；只在识别期间建连，停止即断开并删除主机会话。App 不接触微软密码。\n\n首次使用会依次引导微软设备码登录、选择主机并连接，串流就绪后自动开始识别。")
+            }
+            .alert(item: $updateChecker.prompt) { info in
+                Alert(
+                    title: Text("发现新版本 \(info.version)"),
+                    message: Text("当前版本 \(AppUpdateChecker.currentVersion)，最新版 \(info.version) 已发布。\n点「前往下载」打开 Gitee 直链下载安装包（IPA），用 TrollStore 或自签工具覆盖安装即可，数据与资源包保留。\n不强制更新，也不会自动下载或热更新。"),
+                    primaryButton: .default(Text("前往下载")) {
+                        openURL(info.downloadURL)
+                    },
+                    secondaryButton: .cancel(Text("稍后")))
             }
             .onChange(of: settings.audioInputChoice) { choice in
                 // 从 Xbox 串流切回麦克风且未在识别：同时释放主机会话（不待机常连）。
@@ -1648,7 +1673,9 @@ struct ContentView: View {
             compactHeight: isPhone
                 ? (menuVisible || (size.width > size.height ? size.height < 330 : size.height < 560))
                 : size.height < 560,
-            narrowLyric: isPhone && size.width > size.height && !menuVisible,
+            // 0.2.4：手机大字号（有效字号 ≥46）竖屏也用 3 槽视口，避免 5 槽总高顶出屏幕。
+            narrowLyric: isPhone && ((size.width > size.height && !menuVisible)
+                || effectiveFontSize(for: size) >= 46),
             foreground: foreground,
             isLightBackground: isLightBackground,
             isGap: viewModel.isSubtitleGap,
@@ -1685,6 +1712,7 @@ struct ContentView: View {
                         menuLink(icon: "waveform.path.ecg", label: "诊断") {
                             DiagnosticsView(log: viewModel.diagnosticLog)
                         }
+                        menuLink(icon: "gamecontroller", label: "Xbox") { XboxP0View() }
                         menuLink(icon: "gearshape", label: "设置") { SettingsView() }
                     }
                     levelMeterRow
@@ -1702,11 +1730,12 @@ struct ContentView: View {
                     HStack(spacing: 18) {
                         startButton(compact: false)
                         levelMeterRow
-                        Spacer()
+                        Spacer(minLength: 8)
                         menuLink(icon: "shippingbox", label: "资源包") { ResourcePackView() }
                         menuLink(icon: "waveform.path.ecg", label: "诊断") {
                             DiagnosticsView(log: viewModel.diagnosticLog)
                         }
+                        menuLink(icon: "gamecontroller", label: "Xbox 串流") { XboxP0View() }
                         menuLink(icon: "gearshape", label: "设置") { SettingsView() }
                     }
                     HStack(spacing: 18) {
@@ -1739,6 +1768,7 @@ struct ContentView: View {
                 menuLink(icon: "waveform.path.ecg", label: "诊断") {
                     DiagnosticsView(log: viewModel.diagnosticLog)
                 }
+                menuLink(icon: "gamecontroller", label: "Xbox") { XboxP0View() }
                 menuLink(icon: "gearshape", label: "设置") { SettingsView() }
                 Spacer(minLength: 0)
             }
@@ -1758,7 +1788,7 @@ struct ContentView: View {
     /// 0.2.3 iPhone 横屏菜单：两行紧凑条，利用横向空间，只占约 116pt 高度。
     private var phoneLandscapeMenu: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 Picker("音频源", selection: $settings.audioInputChoice) {
                     ForEach(AudioInputChoice.allCases) { choice in
                         Text(choice.displayName).tag(choice)
@@ -1773,6 +1803,7 @@ struct ContentView: View {
                 menuLink(icon: "waveform.path.ecg", label: "诊断") {
                     DiagnosticsView(log: viewModel.diagnosticLog)
                 }
+                menuLink(icon: "gamecontroller", label: "Xbox") { XboxP0View() }
                 menuLink(icon: "gearshape", label: "设置") { SettingsView() }
             }
             HStack(spacing: 10) {
@@ -2245,6 +2276,20 @@ private struct SubtitlePanelView: View, Equatable {
 
     private var alignment: HorizontalAlignment { centered ? .center : .leading }
 
+    /// 0.2.4 大字号自适应：当前句最多行数与缩放下限随字号收紧，
+    /// 避免 44+ 号时整句占满视口、相邻句被挤出画面。
+    private var zhCurrentLineLimit: Int {
+        fontSize >= 54 ? 2 : (fontSize >= 44 ? 3 : 4)
+    }
+
+    private var enCurrentLineLimit: Int {
+        languageMode == .bilingual ? (fontSize >= 54 ? 1 : 2) : 4
+    }
+
+    private var currentLineScaleFloor: CGFloat {
+        fontSize >= 54 ? 0.60 : (fontSize >= 44 ? 0.70 : 0.8)
+    }
+
     /// 前后槽固定高度防跳、防裁切（4/18）：双语=中文一行+英文一行，
     /// 单语=该语言一行；槽高按此留足。
     private var sideSlotHeight: CGFloat {
@@ -2561,6 +2606,8 @@ private struct SubtitlePanelView: View, Equatable {
                     .font(.system(size: fontSize * (showTitle ? 0.66 : 0.82), weight: .bold))
                     .foregroundColor(foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
                 Text(showTitle ? "本曲无歌词，正在播放纯音乐" : "已识别到歌曲，本曲没有可显示的歌词，请欣赏")
                     .font(.subheadline)
                     .foregroundColor(foreground.opacity(0.70))
@@ -2571,12 +2618,16 @@ private struct SubtitlePanelView: View, Equatable {
                     .foregroundColor(foreground.opacity(0.82))
                     .monospacedDigit()
                     .multilineTextAlignment(centered ? .center : .leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
             } else if isRecognizing {
                 Text("正在聆听外放声音…")
                     .font(showTitle ? .subheadline.weight(.medium)
                           : .system(size: fontSize * 0.9, weight: .bold))
                     .foregroundColor(showTitle ? foreground.opacity(0.68) : foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
                 if !showTitle {
                     Text("把设备放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
                         .font(.subheadline)
@@ -2588,6 +2639,8 @@ private struct SubtitlePanelView: View, Equatable {
                     .font(.system(size: fontSize * 0.9, weight: .bold))
                     .foregroundColor(foreground)
                     .multilineTextAlignment(centered ? .center : .leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
                 Text("把设备放在电视/音箱旁，电台、歌词与对讲字幕将在这里双语显示")
                     .font(.subheadline)
                     .foregroundColor(foreground.opacity(0.78))
@@ -2636,9 +2689,9 @@ private struct SubtitlePanelView: View, Equatable {
                 Text(line.textZH)
                     .font(.system(size: fontSize * 1.10,
                                   weight: isCurrent ? .bold : .regular))
-                    // 当前行最多 4 行、放不下缩到 0.8（5）。
-                    .lineLimit(isCurrent ? 4 : sideLineLimit)
-                    .minimumScaleFactor(isCurrent ? 0.8 : 1)
+                    // 当前行最多 4 行、放不下缩到 0.8（5）；0.2.4 大字号收紧行数与下限。
+                    .lineLimit(isCurrent ? zhCurrentLineLimit : sideLineLimit)
+                    .minimumScaleFactor(isCurrent ? currentLineScaleFloor : 1)
                     .lineSpacing(fontSize * 0.20)
                     .multilineTextAlignment(textAlignment)
                     .foregroundColor(foreground)
@@ -2651,11 +2704,9 @@ private struct SubtitlePanelView: View, Equatable {
                                   weight: isCurrent ? .semibold : .regular,
                                   design: .rounded))
                     // 双语当前行英文限 2 行（22），纯英文仍 4 行；
-                    // 上下句统一 1 行（18）。
-                    .lineLimit(isCurrent
-                               ? (languageMode == .bilingual ? 2 : 4)
-                               : sideLineLimit)
-                    .minimumScaleFactor(isCurrent ? 0.8 : 1)
+                    // 0.2.4 大字号收紧行数/缩放下限；上下句统一 1 行（18）。
+                    .lineLimit(isCurrent ? enCurrentLineLimit : sideLineLimit)
+                    .minimumScaleFactor(isCurrent ? currentLineScaleFloor : 1)
                     .lineSpacing(fontSize * 0.16)
                     .multilineTextAlignment(textAlignment)
                     .foregroundColor(foreground.opacity(isCurrent ? 0.88 : 0.8))
