@@ -124,7 +124,7 @@ struct SettingsView: View {
                         Text(kind.displayName).tag(kind)
                     }
                 }
-                Text("C++ 指纹引擎移植自开源安卓项目 cuicui-V5/gtavi-radio-zh-android，需先在「资源包」页下载基础资源包；Mock 引擎仅演示界面。")
+                Text("默认使用 C++ 指纹引擎（移植自开源安卓项目 cuicui-V5/gtavi-radio-zh-android），需先在「资源包」页下载基础资源包；「Mock 演示引擎」只用于提前预览界面，不会真正识别。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -342,7 +342,7 @@ struct GuideView: View {
         Form {
             Section("开始识别") {
                 guideRow("mic.fill", "点右下角「开始」或底部功能栏「开始识别」，把设备放在电视/音箱旁，音量适中即可；识别到电台后字幕自动同步显示。")
-                guideRow("cpu", "首次使用先在设置里把引擎切到「C++ 指纹引擎」，并下载基础资源包；Mock 引擎只是演示界面。")
+                guideRow("cpu", "默认引擎即为「C++ 指纹引擎」，在「资源包」页下载基础资源包后即可开始识别；「Mock 演示引擎」只用于预览界面。")
                 guideRow("mic.fill", "麦克风模式选「宽谱」：开始识别后从右上角下滑打开控制中心→麦克风模式→宽谱。语音隔离会压掉电视声音，导致识别慢/漏认；电平保持约 -20～-12 dB（诊断页可看）。")
             }
 

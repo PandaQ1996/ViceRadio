@@ -2632,6 +2632,12 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     private var received: Int64 = 0
     /// 0.2.1：服务器忽略 Range 返回 200 时，丢弃流开头已有的字节，保留 partial 续传。
     private var skipBytes: Int64 = 0
+    /// 0.2.3（真机反馈第 2 条）：切后台回来续传反复「The network connection was lost」。
+    /// 按源能力与已有分片生成尝试序列，失败自动降级重试：Gitee 附件忽略 Range（恒 200 全量流），
+    /// 续传走全量流丢前缀；仍失败则自动从 0 重下（不再依赖用户点重试）。
+    private enum AttemptMode { case range, plainSkip, plainZero }
+    private var pendingModes: [AttemptMode] = []
+    private var retryWorkItem: DispatchWorkItem?
     /// 0.2.2（P3）：主源失败时切到镜像源重试一次（GitHub ↔ Gitee）。
     private var fallbackURL: URL?
     private var triedFallback = false
@@ -2686,7 +2692,14 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         skipBytes = 0
         startedAt = Date()
         lastPublish = Date.distantPast
-
+        // 0.2.3：尝试序列（最后一个总是从 0 重下，保证一定能恢复）。
+        if existing <= 0 {
+            pendingModes = [.plainZero, .plainZero]
+        } else if supportsRange(pack.url) {
+            pendingModes = [.range, .plainSkip, .plainZero]
+        } else {
+            pendingModes = [.plainSkip, .plainZero]
+        }
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 120
@@ -2696,17 +2709,57 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         queue.maxConcurrentOperationCount = 1
         let s = URLSession(configuration: config, delegate: self, delegateQueue: queue)
         session = s
-        beginRequest(url: pack.url, on: s)
-        onProgress(existing, 0)
+        runNextAttempt()
+        onProgress(max(0, received), 0)
     }
 
-    private func beginRequest(url: URL, on session: URLSession) {
+    /// 仅 GitHub 下载支持 Range 续传；Gitee 附件下载恒返回 200 全量流。
+    private func supportsRange(_ url: URL) -> Bool {
+        (url.host ?? "").lowercased().contains("github")
+    }
+
+    /// 0.2.3：按下一步模式重置本地分片并发起请求（续传失败 → 丢前缀 → 从 0 重下）。
+    private func runNextAttempt() {
+        guard !pendingModes.isEmpty, let session else {
+            finish(.failure(NSError(domain: "ViceRadio.PackDownload", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "\(pack.displayName) 下载多次重试仍未成功"])))
+            return
+        }
+        let mode = pendingModes.removeFirst()
+        closeHandle()
+        let fm = FileManager.default
+        let onDisk = ((try? fm.attributesOfItem(atPath: partialURL.path))?[.size]
+            as? NSNumber)?.int64Value ?? 0
+        if mode == .plainZero || onDisk > pack.bytes {
+            if let h = try? FileHandle(forWritingTo: partialURL) {
+                try? h.truncate(atOffset: 0)
+                try? h.close()
+            }
+            received = 0
+        } else {
+            received = onDisk
+        }
+        do {
+            let h = try FileHandle(forWritingTo: partialURL)
+            try h.seekToEnd()
+            handle = h
+        } catch {
+            finish(.failure(error))
+            return
+        }
+        skipBytes = 0
+        startedAt = Date()
+        lastPublish = Date.distantPast
+        beginRequest(url: pack.url, on: session, allowRange: mode == .range)
+    }
+
+    private func beginRequest(url: URL, on session: URLSession, allowRange: Bool = false) {
         var request = URLRequest(url: url,
                                  cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: 120)
-        request.setValue("ViceRadio/0.2.2", forHTTPHeaderField: "User-Agent")
+        request.setValue("ViceRadio/0.2.3", forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        if received > 0 {
+        if allowRange, received > 0 {
             request.setValue("bytes=\(received)-", forHTTPHeaderField: "Range")
         }
         let t = session.dataTask(with: request)
@@ -2719,6 +2772,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         lock.lock()
         cancelled = true
         lock.unlock()
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
         task?.cancel()
     }
 
@@ -2731,6 +2786,8 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
     private func finish(_ result: Result<Int64, Error>) {
         guard !completed else { return }
         completed = true
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
         closeHandle()
         session?.finishTasksAndInvalidate()
         session = nil
@@ -2802,7 +2859,7 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
                 switchingSource = true
                 DiagnosticLog.shared.logPack(
                     "\(pack.displayName) 主源 HTTP \(status)，切换镜像源重试")
-                beginRequest(url: fb, on: s)
+                beginRequest(url: fb, on: s, allowRange: false)
                 return
             }
             finish(.failure(NSError(
@@ -2847,6 +2904,17 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
         }
     }
 
+    /// 0.2.3：延迟 0.6s 后进入下一个尝试模式（关句柄，下一轮按盘上字节重新续写）。
+    private func scheduleRetry() {
+        closeHandle()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.isCancelled else { return }
+            self.runNextAttempt()
+        }
+        retryWorkItem = item
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.6, execute: item)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         if switchingSource {
@@ -2862,10 +2930,14 @@ final class BaseSubPackDownloader: NSObject, URLSessionDataDelegate {
             return
         }
         if let error {
+            // 0.2.3（真机反馈第 2 条）：网络中断（切后台挂起 / 网络切换返回的连接丢失或系统取消）
+            // 自动降级重试，不再直接失败让用户反复点重试。
+            if !pendingModes.isEmpty {
+                scheduleRetry()
+                return
+            }
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled {
-                // 0.2.1：非用户暂停的系统取消（切后台挂起/网络切换）不能静默吞掉，
-                // 按失败收尾并保留 partial，用户点重试从已下字节续传。
                 finish(.failure(NSError(
                     domain: "ViceRadio.PackDownload", code: NSURLErrorCancelled, userInfo: [
                         NSLocalizedDescriptionKey:

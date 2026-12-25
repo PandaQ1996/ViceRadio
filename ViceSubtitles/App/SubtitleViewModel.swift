@@ -78,11 +78,12 @@ final class SubtitleViewModel: ObservableObject {
     let diagnosticLog = DiagnosticLog.shared
 
     /// 切换引擎需在停止状态下进行（识别中切换会被忽略并提示）。
-    /// 0.2.0(8)：引擎选择持久化；Xbox 串流路径会自动切到 C++ 指纹引擎，
-    /// 修复冷启动「一键连接 Xbox 并开始识别」因默认 Mock 引擎被静默挡回、不启动引擎的问题。
+    /// 0.2.0(8)：引擎选择持久化；Xbox 串流路径会自动切到 C++ 指纹引擎。
+    /// 0.2.3（真机反馈第 1 条）：新装默认即为 C++ 指纹引擎——此前默认 Mock，资源包就绪后
+    /// 仍一直走 Mock 演示（MOCK-LOCKED）；Mock 仅在设置里手动选择时用于演示界面。
     @Published var engineKind: EngineKind = {
         let raw = UserDefaults.standard.string(forKey: "settings.engineKind") ?? ""
-        return EngineKind(rawValue: raw) ?? .mock
+        return EngineKind(rawValue: raw) ?? .native
     }() {
         didSet {
             if isRecognizing {

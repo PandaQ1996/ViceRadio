@@ -106,6 +106,14 @@ struct ContentView: View {
             policeLogoAsset: viewModel.policeAgency.logoAsset)
     }
 
+    /// 0.2.3（真机反馈第 3 条）：Mock 演示电台（台名带「演示」）不用 LT / VW 字母徽章，
+    /// 与待机页统一改用 GTA6 官方主视觉（idle-gta6-logo）。
+    private var isDemoStation: Bool {
+        (viewModel.stationName ?? "").contains("演示")
+            || (viewModel.stationNameZH ?? "").contains("演示")
+            || (viewModel.stationNameEN ?? "").contains("演示")
+    }
+
     private var isLocked: Bool {
         viewModel.lastDiagnostic?.isLocked ?? (viewModel.currentMatch != nil)
     }
@@ -629,8 +637,9 @@ struct ContentView: View {
                                 ? Color(red: 0.16, green: 0.16, blue: 0.20) : .white)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            // 上限收紧到 108pt（0.1.25）：长台名截断，不再把胶囊撑长。
-                            .frame(maxWidth: 108, alignment: .leading)
+                            // 0.2.3（真机反馈第 4 条）：原 108pt 上限把「Leonida Talk (演示)」截成「…」，
+                            // iPad 与 iPhone 横屏同样存在；改为按可用宽度自适应，仅超长台名才截断。
+                            .frame(maxWidth: min(220, max(120, size.width * 0.42)), alignment: .leading)
                     }
                 }
                 .padding(.horizontal, compact ? 2 : 2)
@@ -764,7 +773,13 @@ struct ContentView: View {
     /// 不再被方形 34pt 框压成一条细线；方形/整幅台标仍走原 StationBadge 样式。
     @ViewBuilder
     private func capsuleStationMark(height: CGFloat) -> some View {
-        if let logo = stationTheme.logoAsset,
+        if isDemoStation, let art = UIImage(named: "idle-gta6-logo") {
+            Image(uiImage: art)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(maxWidth: 96, maxHeight: height)
+        } else if let logo = stationTheme.logoAsset,
            !stationTheme.isShowArtwork,
            let path = Bundle.main.path(forResource: logo, ofType: "png"),
            let logoImage = UIImage(contentsOfFile: path) {
@@ -1253,28 +1268,90 @@ struct ContentView: View {
         .padding(.bottom, isPhone ? (isPhoneLandscape(size) ? 8 : 12) + insets.bottom : 26)
     }
 
+    /// 0.2.3（真机反馈第 5 条）：iPhone 统一「垂直居中台标块（台标 / 台名 / 标签）+ 歌词流」；
+    /// 竖屏上下叠放，横屏左右并排（台标列限宽，长标签在列内截断，不再侵入歌词区）。
+    @ViewBuilder
     private func portraitLayout(size: CGSize) -> some View {
         let phone = isPhone
         let phoneLandscape = phone && size.width > size.height
         let compact = windowClass(for: size) == .compact || size.height < 560
-        // 0.2.3：iPhone 竖屏用横向紧凑台标条（logo 左、台名/标签右）给歌词流留高度；
-        // 横屏更矮 logo 再收一档；待机且菜单展开时底部已有开始面板，隐藏空台标条避免挤压。
-        let hideStationHeader = phone && !viewModel.isRecognizing && menuVisible
-        let phoneLogo: CGFloat = phoneLandscape ? 64 : min(80, size.width * 0.22)
-        return VStack(spacing: phone ? (phoneLandscape ? 10 : 14) : (compact ? 18 : 32)) {
-            if !focusMode && !hideStationHeader {
-                if compact || phone {
-                    stationPanel(logoSize: phone ? phoneLogo : 84, compact: true)
-                } else {
-                    stationPanel(logoSize: min(180, size.width * 0.30), compact: false)
+        let insets = windowInsets
+        // 居中布局且台名已移入顶栏胶囊时，主体不再重复显示台标列（与 iPad 横屏居中一致）。
+        let compactChrome = size.width < 560
+        let showsStationInCapsule: Bool = {
+            guard centeredLayout, !compactChrome else { return false }
+            return displayStationZH != nil || displayStationEN != nil
+        }()
+        // iPhone 底部菜单展开时隐藏主体台标块，把高度留给菜单与当前句。
+        let showStation = !focusMode && !(phone && menuVisible) && !showsStationInCapsule
+        let phoneStationWidth: CGFloat = phoneLandscape
+            ? min(230, max(170, size.width * 0.28))
+            : max(160, size.width - insets.left - insets.right - 32)
+        if phoneLandscape {
+            HStack(alignment: .center, spacing: 18) {
+                if showStation {
+                    phoneStationHeader(size: size, landscape: true, width: phoneStationWidth)
+                        .frame(width: phoneStationWidth)
                 }
+                subtitlePanel(alignment: .center,
+                              columnAlignment: showStation ? .leading : .center,
+                              size: size)
             }
-            subtitlePanel(alignment: .center, size: size)
-            if !phone {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if phone {
+            VStack(spacing: 12) {
+                if showStation {
+                    phoneStationHeader(size: size, landscape: false, width: phoneStationWidth)
+                }
+                subtitlePanel(alignment: .center, size: size)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: compact ? 18 : 32) {
+                if showStation {
+                    if compact {
+                        stationPanel(logoSize: 84, compact: true)
+                    } else {
+                        stationPanel(logoSize: min(180, size.width * 0.30), compact: false)
+                    }
+                }
+                subtitlePanel(alignment: .center, size: size)
                 Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 0.2.3：iPhone 台标块（台标 / 台名 / 标签垂直居中），横屏放左侧限宽列、竖屏通栏。
+    private func phoneStationHeader(size: CGSize, landscape: Bool, width: CGFloat) -> some View {
+        let logoSize: CGFloat = landscape ? 76 : min(150, size.width * 0.34)
+        let contentMaxWidth = min(280, max(96, width - 112))
+        return VStack(spacing: landscape ? 6 : 10) {
+            stationMark(size: logoSize)
+                .id(viewModel.stationName ?? "none")
+                .transition(.scale(scale: 0.88).combined(with: .opacity))
+            VStack(spacing: landscape ? 2 : 4) {
+                Text(displayStationZH ?? displayStationEN ?? "尚未识别到电台")
+                    .font(landscape ? .subheadline.bold() : .title3.bold())
+                    .foregroundColor(foreground)
+                    .lineLimit(landscape ? 2 : 1)
+                    .minimumScaleFactor(0.7)
+                    .multilineTextAlignment(.center)
+                if let en = displayStationEN, displayStationZH != nil {
+                    Text(en)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(foregroundDim)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .opacity(viewModel.isAdBreak ? 0.6 : 1)
+            .animation(.easeInOut(duration: 0.25), value: viewModel.isAdBreak)
+            tagRow(centered: true, contentMaxWidth: contentMaxWidth)
+        }
+        .frame(maxWidth: width, alignment: .center)
+        .animation(.spring(response: 0.45, dampingFraction: 0.82), value: viewModel.stationName)
     }
 
     // MARK: - 左侧台标面板
@@ -1319,7 +1396,16 @@ struct ContentView: View {
     @ViewBuilder
     private func stationMark(size: CGFloat) -> some View {
         let noStation = displayStationZH == nil && displayStationEN == nil
-        if noStation, let rLogo = UIImage(named: "idle-rockstar-logo") {
+        if isDemoStation, let art = UIImage(named: "idle-gta6-logo") {
+            // 0.2.3（真机反馈第 3 条）：Mock 演示界面改用 GTA6 官方主视觉（大台标），不再用 LT / VW 字母徽章。
+            Image(uiImage: art)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: size * 1.9, height: size)
+                .shadow(color: Color(red: 0.86, green: 0.30, blue: 0.72).opacity(0.35), radius: 18)
+                .accessibilityLabel("Grand Theft Auto VI")
+        } else if noStation, let rLogo = UIImage(named: "idle-rockstar-logo") {
             Image(uiImage: rLogo)
                 .resizable()
                 .interpolation(.high)
@@ -1378,7 +1464,7 @@ struct ContentView: View {
     /// 与内容标签（曲名/节目名）同高、同字号、同基线对齐（0.1.11）。
     /// 无内容标题时只显示类型标签，不弹「正在聆听」类检测字样。
     @ViewBuilder
-    private func tagRow(centered: Bool) -> some View {
+    private func tagRow(centered: Bool, contentMaxWidth: CGFloat? = nil) -> some View {
         if viewModel.libraryKind != nil || viewModel.contentTitle != nil {
             HStack(spacing: 8) {
                 if let libraryKind = viewModel.libraryKind {
@@ -1404,7 +1490,7 @@ struct ContentView: View {
                 if let title = viewModel.contentTitle, !title.isEmpty,
                    viewModel.libraryKind != .police {
                     tagChip(icon: contentTagIcon, text: title)
-                        .frame(maxWidth: 280)
+                        .frame(maxWidth: contentMaxWidth ?? 280)
                         .layoutPriority(-1)
                 }
             }
@@ -1558,7 +1644,11 @@ struct ContentView: View {
             // Equatable 面板不被 0.15s 电平刷新打断滚动动画。
             inputLevel: viewModel.currentLine == nil
                 ? viewModel.inputLevel : 0,
-            compactHeight: size.height < 560 || (isPhone && menuVisible),
+            // 0.2.3：iPhone 仅在菜单展开时收成单句；横屏识别中（菜单收起）保留歌词流（3 槽）。
+            compactHeight: isPhone
+                ? (menuVisible || (size.width > size.height ? size.height < 330 : size.height < 560))
+                : size.height < 560,
+            narrowLyric: isPhone && size.width > size.height && !menuVisible,
             foreground: foreground,
             isLightBackground: isLightBackground,
             isGap: viewModel.isSubtitleGap,
@@ -2105,6 +2195,8 @@ private struct SubtitlePanelView: View, Equatable {
     /// 空态波形电平（10）；有当前行时父视图恒传 0 保 Equatable。
     let inputLevel: Float
     let compactHeight: Bool
+    /// 0.2.3（真机反馈第 5 条 b）：iPhone 横屏歌词流用 3 槽视口，保留上一句 / 当前句 / 下一句上下文与淡入淡出。
+    let narrowLyric: Bool
     /// 正文色（浅底深字/深底白字，由父视图按背景底色算好）。
     let foreground: Color
     let isLightBackground: Bool
@@ -2140,6 +2232,7 @@ private struct SubtitlePanelView: View, Equatable {
             && lhs.isRecognizing == rhs.isRecognizing
             && lhs.inputLevel == rhs.inputLevel
             && lhs.compactHeight == rhs.compactHeight
+            && lhs.narrowLyric == rhs.narrowLyric
             && lhs.foreground == rhs.foreground
             && lhs.isLightBackground == rhs.isLightBackground
             && lhs.isGap == rhs.isGap
@@ -2164,7 +2257,9 @@ private struct SubtitlePanelView: View, Equatable {
 
     /// 歌词视口高度（0.1.24 加高）：上下各能露出约两句相邻歌词，
     /// 切换时上滑距离与淡入淡出层次更清楚。
-    private var lyricHeight: CGFloat { sideSlotHeight * 5 + 24 }
+    private var lyricHeight: CGFloat {
+        narrowLyric ? sideSlotHeight * 3 + 16 : sideSlotHeight * 5 + 24
+    }
 
     /// 当前句锚点（0.1.24）：整块中心略高于视口中线（42%），
     /// 给中文 2 行 + 英文 2 行的当前句留足下方空间，英文行不进底部淡出带。
